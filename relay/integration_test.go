@@ -5,214 +5,30 @@ package relay_test
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"database/sql"
-	"errors"
 	"fmt"
-	"net"
-	"net/url"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
 	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/relay"
 	"github.com/fireflycore/gormx/tx"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
 
-type pgEnvConfig struct {
-	host       string
-	port       uint16
-	database   string
-	user       string
-	password   string
-	caCert     string
-	clientCert string
-	clientKey  string
-}
-
-func loadPGEnvConfig(t *testing.T) pgEnvConfig {
-	t.Helper()
-	var missing []string
-
-	caCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CA_CERT"))
-	clientCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CLIENT_CERT"))
-	clientKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CLIENT_KEY"))
-	if certDir := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CERT_DIR")); certDir != "" {
-		if caCert == "" {
-			caCert = filepath.Join(certDir, "ca.pem")
-		}
-		if clientCert == "" {
-			clientCert = filepath.Join(certDir, "client.pem")
-		}
-		if clientKey == "" {
-			clientKey = filepath.Join(certDir, "client-key.pem")
-		}
-	}
-
-	checkFile := func(name, path string) {
-		if path == "" {
-			missing = append(missing, name+" (or FIREFLY_IT_PG_CERT_DIR)")
-			return
-		}
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
-			missing = append(missing, fmt.Sprintf("%s=%q not readable file", name, path))
-		}
-	}
-	checkFile("FIREFLY_IT_PG_CA_CERT", caCert)
-	checkFile("FIREFLY_IT_PG_CLIENT_CERT", clientCert)
-	checkFile("FIREFLY_IT_PG_CLIENT_KEY", clientKey)
-
-	cfg := pgEnvConfig{
-		caCert:     caCert,
-		clientCert: clientCert,
-		clientKey:  clientKey,
-	}
-	if rawDSN := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_DSN")); rawDSN != "" {
-		if err := parsePGDSN(rawDSN, &cfg); err != nil {
-			missing = append(missing, "FIREFLY_IT_PG_DSN invalid: "+err.Error())
-		}
-	} else {
-		addr := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_ADDR"))
-		cfg.database = strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_DB"))
-		cfg.user = strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_USER"))
-		cfg.password = os.Getenv("FIREFLY_IT_PG_PASSWORD")
-		if addr == "" {
-			missing = append(missing, "FIREFLY_IT_PG_ADDR (or FIREFLY_IT_PG_DSN)")
-		} else {
-			h, p, err := net.SplitHostPort(addr)
-			if err != nil {
-				cfg.host = addr
-				cfg.port = 5432
-			} else {
-				cfg.host = h
-				var parsedPort uint16
-				if _, err := fmt.Sscanf(p, "%d", &parsedPort); err != nil || parsedPort == 0 {
-					missing = append(missing, "FIREFLY_IT_PG_ADDR invalid port")
-				} else {
-					cfg.port = parsedPort
-				}
-			}
-		}
-		if cfg.database == "" {
-			missing = append(missing, "FIREFLY_IT_PG_DB (or FIREFLY_IT_PG_DSN)")
-		}
-		if cfg.user == "" {
-			missing = append(missing, "FIREFLY_IT_PG_USER (or FIREFLY_IT_PG_DSN)")
-		}
-		if cfg.password == "" {
-			missing = append(missing, "FIREFLY_IT_PG_PASSWORD (or FIREFLY_IT_PG_DSN)")
-		}
-	}
-
-	if len(missing) > 0 {
-		t.Fatalf("missing remote PostgreSQL integration test configuration (refusing to fallback or skip): %s", strings.Join(missing, "; "))
-	}
-	return cfg
-}
-
-func parsePGDSN(raw string, cfg *pgEnvConfig) error {
-	if strings.HasPrefix(raw, "postgres://") || strings.HasPrefix(raw, "postgresql://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return err
-		}
-		cfg.host = u.Hostname()
-		cfg.port = 5432
-		if p := u.Port(); p != "" {
-			if _, err := fmt.Sscanf(p, "%d", &cfg.port); err != nil || cfg.port == 0 {
-				return errors.New("invalid port in DSN")
-			}
-		}
-		cfg.database = strings.TrimPrefix(u.Path, "/")
-		if u.User != nil {
-			cfg.user = u.User.Username()
-			cfg.password, _ = u.User.Password()
-		}
-		if cfg.host == "" || cfg.database == "" || cfg.user == "" {
-			return errors.New("host, database, and user are required")
-		}
-		return nil
-	}
-	parsed, err := pgx.ParseConfig(raw)
-	if err != nil {
-		return err
-	}
-	cfg.host = parsed.Host
-	cfg.port = parsed.Port
-	cfg.database = parsed.Database
-	cfg.user = parsed.User
-	cfg.password = parsed.Password
-	if cfg.host == "" || cfg.database == "" || cfg.user == "" {
-		return errors.New("host, database, and user are required")
-	}
-	return nil
-}
-
-func openPG(t *testing.T, cfg pgEnvConfig, searchPath string) *sql.DB {
-	t.Helper()
-	caPEM, err := os.ReadFile(cfg.caCert)
-	if err != nil {
-		t.Fatalf("read ca cert: %v", err)
-	}
-	caPool := x509.NewCertPool()
-	if !caPool.AppendCertsFromPEM(caPEM) {
-		t.Fatal("append ca cert failed")
-	}
-	clientCert, err := tls.LoadX509KeyPair(cfg.clientCert, cfg.clientKey)
-	if err != nil {
-		t.Fatalf("load client keypair: %v", err)
-	}
-
-	connCfg, err := pgx.ParseConfig(fmt.Sprintf("host=%s port=%d dbname=%s user=%s sslmode=require TimeZone=UTC",
-		cfg.host, cfg.port, cfg.database, cfg.user))
-	if err != nil {
-		t.Fatalf("parse pgx config: %v", err)
-	}
-	connCfg.Password = cfg.password
-	connCfg.TLSConfig = &tls.Config{
-		RootCAs:      caPool,
-		Certificates: []tls.Certificate{clientCert},
-		ServerName:   cfg.host,
-		MinVersion:   tls.VersionTLS12,
-	}
-	if searchPath != "" {
-		connCfg.RuntimeParams["search_path"] = searchPath
-	}
-
-	db := stdlib.OpenDB(*connCfg)
-	db.SetMaxOpenConns(6)
-	db.SetMaxIdleConns(2)
-	t.Cleanup(func() {
-		_ = db.Close()
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("ping remote postgres %s:%d/%s: %v", cfg.host, cfg.port, cfg.database, err)
-	}
-	return db
-}
-
 func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
-	cfg := loadPGEnvConfig(t)
+	cfg := eventtest.LoadPostgres(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	adminDB := openPG(t, cfg, "")
+	adminDB := eventtest.OpenPostgres(t, cfg, "")
 	schemaName := fmt.Sprintf("it_relay_%d", time.Now().UnixNano())
 	if _, err := adminDB.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schemaName)); err != nil {
 		t.Fatalf("create isolated schema %s: %v", schemaName, err)
@@ -225,7 +41,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 		}
 	})
 
-	sqlDB := openPG(t, cfg, schemaName)
+	sqlDB := eventtest.OpenPostgres(t, cfg, schemaName)
 	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}

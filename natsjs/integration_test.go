@@ -5,124 +5,32 @@ package natsjs_test
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/relay"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-type remoteNATSConfig struct {
-	client     natsjs.ClientConfig
-	streamName string
-	envSlot    string
-	providerID string
-}
-
-func loadRemoteNATSConfig(t *testing.T) remoteNATSConfig {
-	t.Helper()
-	var missing []string
-
-	natsURL := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_URL"))
-	if natsURL == "" {
-		missing = append(missing, "FIREFLY_IT_NATS_URL")
-	}
-	streamName := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_STREAM"))
-	if streamName == "" {
-		missing = append(missing, "FIREFLY_IT_NATS_STREAM")
-	}
-	envSlot := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_ENV"))
-	if envSlot == "" {
-		envSlot = "it_m1"
-	}
-	providerID := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PROVIDER_APP_ID"))
-	if providerID == "" {
-		providerID = "firefly_it"
-	}
-
-	certDir := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CERT_DIR"))
-	caCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CA_CERT"))
-	clientCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_CERT"))
-	clientKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_KEY"))
-	credsPath := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_CREDS"))
-	if certDir != "" {
-		if caCert == "" {
-			caCert = filepath.Join(certDir, "ca.pem")
-		}
-		if clientCert == "" {
-			clientCert = filepath.Join(certDir, "publisher.pem")
-		}
-		if clientKey == "" {
-			clientKey = filepath.Join(certDir, "publisher-key.pem")
-		}
-		if credsPath == "" {
-			credsPath = filepath.Join(certDir, "publisher.json")
-		}
-	}
-
-	checkFile := func(name, path string) {
-		if path == "" {
-			missing = append(missing, name+" (or FIREFLY_IT_NATS_CERT_DIR)")
-			return
-		}
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
-			missing = append(missing, fmt.Sprintf("%s=%q not readable file", name, path))
-		}
-	}
-	checkFile("FIREFLY_IT_NATS_CA_CERT", caCert)
-	checkFile("FIREFLY_IT_NATS_PUBLISHER_CERT", clientCert)
-	checkFile("FIREFLY_IT_NATS_PUBLISHER_KEY", clientKey)
-	checkFile("FIREFLY_IT_NATS_PUBLISHER_CREDS", credsPath)
-
-	if len(missing) > 0 {
-		t.Fatalf("missing remote NATS JetStream integration test configuration (refusing to fallback or skip): %s", strings.Join(missing, "; "))
-	}
-
-	creds, err := natsjs.LoadCredentialsFile(credsPath)
-	if err != nil {
-		t.Fatalf("load publisher credentials %q: %v", credsPath, err)
-	}
-
-	return remoteNATSConfig{
-		client: natsjs.ClientConfig{
-			URL:            natsURL,
-			Credentials:    creds,
-			ConnectTimeout: 10 * time.Second,
-			Name:           "go-event-driven-it-publisher",
-			TLS: natsjs.TLSConfig{
-				CACertPath:     caCert,
-				ClientCertPath: clientCert,
-				ClientKeyPath:  clientKey,
-				ServerName:     strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_SERVER_NAME")),
-			},
-		},
-		streamName: streamName,
-		envSlot:    envSlot,
-		providerID: providerID,
-	}
-}
-
 func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
-	cfg := loadRemoteNATSConfig(t)
+	cfg := eventtest.LoadNATS(t, "publisher")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	asyncErrs := make(chan error, 8)
-	cfg.client.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	cfg.Publisher.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		select {
 		case asyncErrs <- err:
 		default:
 		}
 	}
 
-	nc, js, err := natsjs.Connect(cfg.client)
+	nc, js, err := natsjs.Connect(cfg.Publisher)
 	if err != nil {
 		t.Fatalf("connect remote NATS failed: %v", err)
 	}
@@ -130,8 +38,8 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 		nc.Close()
 	})
 
-	prefix := fmt.Sprintf("evt.%s.%s.", cfg.envSlot, cfg.providerID)
-	pub, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.streamName, prefix))
+	prefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppID)
+	pub, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, prefix))
 	if err != nil {
 		t.Fatalf("NewPublisher failed: %v", err)
 	}
@@ -157,8 +65,8 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 		t.Fatalf("register descriptor: %v", err)
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
-		Env:          cfg.envSlot,
-		ServiceAppID: cfg.providerID,
+		Env:          cfg.Env,
+		ServiceAppID: cfg.ProviderAppID,
 	}, reg)
 	if err != nil {
 		t.Fatalf("NewBuilder: %v", err)

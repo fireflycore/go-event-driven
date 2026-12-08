@@ -5,45 +5,26 @@ package outbox_test
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
 	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/gormx/tx"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
 
-type remotePGNode struct {
-	host       string
-	port       uint16
-	database   string
-	user       string
-	password   string
-	caCert     string
-	clientCert string
-	clientKey  string
-}
-
 type remoteDualPGConfig struct {
-	primary   remotePGNode
-	secondary remotePGNode
+	primary   eventtest.PostgresConfig
+	secondary eventtest.PostgresConfig
 }
 
 type businessOrder struct {
@@ -59,232 +40,32 @@ func (businessOrder) TableName() string {
 
 func loadRemoteDualPGConfig(t *testing.T) remoteDualPGConfig {
 	t.Helper()
-	var missing []string
-
-	caCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CA_CERT"))
-	clientCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CLIENT_CERT"))
-	clientKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CLIENT_KEY"))
-	if certDir := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CERT_DIR")); certDir != "" {
-		if caCert == "" {
-			caCert = filepath.Join(certDir, "ca.pem")
-		}
-		if clientCert == "" {
-			clientCert = filepath.Join(certDir, "client.pem")
-		}
-		if clientKey == "" {
-			clientKey = filepath.Join(certDir, "client-key.pem")
-		}
-	}
-
-	checkFile := func(name, path string) {
-		if path == "" {
-			missing = append(missing, name+" (or FIREFLY_IT_PG_CERT_DIR)")
-			return
-		}
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
-			missing = append(missing, fmt.Sprintf("%s=%q not readable file", name, path))
-		}
-	}
-	checkFile("FIREFLY_IT_PG_CA_CERT", caCert)
-	checkFile("FIREFLY_IT_PG_CLIENT_CERT", clientCert)
-	checkFile("FIREFLY_IT_PG_CLIENT_KEY", clientKey)
-
-	primary := remotePGNode{
-		caCert:     caCert,
-		clientCert: clientCert,
-		clientKey:  clientKey,
-	}
-	secondary := remotePGNode{
-		caCert:     caCert,
-		clientCert: clientCert,
-		clientKey:  clientKey,
-	}
-
-	primaryDSN := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_DSN"))
-	secondaryDSN := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_SECONDARY_DSN"))
-
-	if primaryDSN != "" || secondaryDSN != "" {
-		if primaryDSN == "" {
-			missing = append(missing, "FIREFLY_IT_PG_DSN")
-		} else if err := parseDSNInto(primaryDSN, &primary); err != nil {
-			missing = append(missing, "FIREFLY_IT_PG_DSN invalid: "+err.Error())
-		}
-		if secondaryDSN == "" {
-			missing = append(missing, "FIREFLY_IT_PG_SECONDARY_DSN")
-		} else if err := parseDSNInto(secondaryDSN, &secondary); err != nil {
-			missing = append(missing, "FIREFLY_IT_PG_SECONDARY_DSN invalid: "+err.Error())
-		}
-	} else {
-		addr := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_ADDR"))
-		primaryDB := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_DB"))
-		secondaryDB := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_SECONDARY_DB"))
-		user := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_USER"))
-		pass := os.Getenv("FIREFLY_IT_PG_PASSWORD")
-
-		if addr == "" {
-			missing = append(missing, "FIREFLY_IT_PG_ADDR (or FIREFLY_IT_PG_DSN)")
-		} else {
-			host, port, err := splitAddr(addr)
-			if err != nil {
-				missing = append(missing, "FIREFLY_IT_PG_ADDR invalid: "+err.Error())
-			} else {
-				primary.host = host
-				primary.port = port
-				secondary.host = host
-				secondary.port = port
-			}
-		}
-		if primaryDB == "" {
-			missing = append(missing, "FIREFLY_IT_PG_DB (or FIREFLY_IT_PG_DSN)")
-		}
-		if secondaryDB == "" {
-			missing = append(missing, "FIREFLY_IT_PG_SECONDARY_DB (or FIREFLY_IT_PG_SECONDARY_DSN)")
-		}
-		if user == "" {
-			missing = append(missing, "FIREFLY_IT_PG_USER (or FIREFLY_IT_PG_DSN)")
-		}
-		if pass == "" {
-			missing = append(missing, "FIREFLY_IT_PG_PASSWORD (or FIREFLY_IT_PG_DSN)")
-		}
-		primary.database = primaryDB
-		primary.user = user
-		primary.password = pass
-		secondary.database = secondaryDB
-		secondary.user = user
-		secondary.password = pass
-	}
-
-	if len(missing) > 0 {
-		t.Fatalf("missing remote dual PostgreSQL integration test configuration (refusing to fallback or skip): %s", strings.Join(missing, "; "))
-	}
-	if primary.host == secondary.host && primary.port == secondary.port && primary.database == secondary.database {
-		t.Fatalf("primary and secondary databases must be distinct: %s:%d/%s", primary.host, primary.port, primary.database)
-	}
-
+	primary, secondary := eventtest.LoadPostgresPair(t)
 	return remoteDualPGConfig{
 		primary:   primary,
 		secondary: secondary,
 	}
 }
 
-func splitAddr(addr string) (string, uint16, error) {
-	h, p, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr, 5432, nil
-	}
-	var parsedPort uint16
-	if _, err := fmt.Sscanf(p, "%d", &parsedPort); err != nil || parsedPort == 0 {
-		return "", 0, errors.New("invalid port")
-	}
-	return h, parsedPort, nil
-}
-
-func parseDSNInto(raw string, node *remotePGNode) error {
-	if strings.HasPrefix(raw, "postgres://") || strings.HasPrefix(raw, "postgresql://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return err
-		}
-		node.host = u.Hostname()
-		node.port = 5432
-		if p := u.Port(); p != "" {
-			if _, err := fmt.Sscanf(p, "%d", &node.port); err != nil || node.port == 0 {
-				return errors.New("invalid port in DSN")
-			}
-		}
-		node.database = strings.TrimPrefix(u.Path, "/")
-		if u.User != nil {
-			node.user = u.User.Username()
-			node.password, _ = u.User.Password()
-		}
-		if node.host == "" || node.database == "" || node.user == "" {
-			return errors.New("host, database, and user are required")
-		}
-		return nil
-	}
-
-	parsed, err := pgx.ParseConfig(raw)
-	if err != nil {
-		return err
-	}
-	node.host = parsed.Host
-	node.port = parsed.Port
-	node.database = parsed.Database
-	node.user = parsed.User
-	node.password = parsed.Password
-	if node.host == "" || node.database == "" || node.user == "" {
-		return errors.New("host, database, and user are required")
-	}
-	return nil
-}
-
-func openRemoteSQLDB(t *testing.T, node remotePGNode, searchPath string) *sql.DB {
+func openIsolatedSchemaDB(t *testing.T, ctx context.Context, node eventtest.PostgresConfig, schemaPrefix string) (*gorm.DB, *sql.DB, string) {
 	t.Helper()
 
-	caPEM, err := os.ReadFile(node.caCert)
-	if err != nil {
-		t.Fatalf("read ca cert: %v", err)
-	}
-	caPool := x509.NewCertPool()
-	if !caPool.AppendCertsFromPEM(caPEM) {
-		t.Fatal("append ca cert failed")
-	}
-	clientCert, err := tls.LoadX509KeyPair(node.clientCert, node.clientKey)
-	if err != nil {
-		t.Fatalf("load client keypair: %v", err)
-	}
-
-	connCfg, err := pgx.ParseConfig(fmt.Sprintf("host=%s port=%d dbname=%s user=%s sslmode=require TimeZone=UTC",
-		node.host, node.port, node.database, node.user))
-	if err != nil {
-		t.Fatalf("parse pgx config: %v", err)
-	}
-	connCfg.Password = node.password
-	connCfg.TLSConfig = &tls.Config{
-		RootCAs:      caPool,
-		Certificates: []tls.Certificate{clientCert},
-		ServerName:   node.host,
-		MinVersion:   tls.VersionTLS12,
-	}
-	if searchPath != "" {
-		connCfg.RuntimeParams["search_path"] = searchPath
-	}
-
-	db := stdlib.OpenDB(*connCfg)
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(2)
-	t.Cleanup(func() {
-		_ = db.Close()
-	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("ping remote postgres %s:%d/%s: %v", node.host, node.port, node.database, err)
-	}
-	return db
-}
-
-func openIsolatedSchemaDB(t *testing.T, ctx context.Context, node remotePGNode, schemaPrefix string) (*gorm.DB, *sql.DB, string) {
-	t.Helper()
-
-	adminSQL := openRemoteSQLDB(t, node, "")
+	adminSQL := eventtest.OpenPostgres(t, node, "")
 	schemaName := fmt.Sprintf("%s_%d", schemaPrefix, time.Now().UnixNano())
 	if _, err := adminSQL.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schemaName)); err != nil {
-		t.Fatalf("create isolated schema %s on %s: %v", schemaName, node.database, err)
+		t.Fatalf("create isolated schema %s on %s: %v", schemaName, node.Database, err)
 	}
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanupCancel()
 		if _, err := adminSQL.ExecContext(cleanupCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, schemaName)); err != nil {
-			t.Errorf("cleanup schema %s on %s failed: %v", schemaName, node.database, err)
+			t.Errorf("cleanup schema %s on %s failed: %v", schemaName, node.Database, err)
 		}
 	})
 
-	sqlDB := openRemoteSQLDB(t, node, schemaName)
+	sqlDB := eventtest.OpenPostgres(t, node, schemaName)
 	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
-		t.Fatalf("apply migrations on %s.%s: %v", node.database, schemaName, err)
+		t.Fatalf("apply migrations on %s.%s: %v", node.Database, schemaName, err)
 	}
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_business_orders (
@@ -294,7 +75,7 @@ func openIsolatedSchemaDB(t *testing.T, ctx context.Context, node remotePGNode, 
 			version   BIGINT NOT NULL CHECK (version > 0)
 		)
 	`); err != nil {
-		t.Fatalf("create business test table on %s.%s: %v", node.database, schemaName, err)
+		t.Fatalf("create business test table on %s.%s: %v", node.Database, schemaName, err)
 	}
 
 	gormDB, err := gorm.Open(postgres.New(postgres.Config{
@@ -303,7 +84,7 @@ func openIsolatedSchemaDB(t *testing.T, ctx context.Context, node remotePGNode, 
 		Logger: gormlogger.Discard,
 	})
 	if err != nil {
-		t.Fatalf("open gorm on %s.%s: %v", node.database, schemaName, err)
+		t.Fatalf("open gorm on %s.%s: %v", node.Database, schemaName, err)
 	}
 	return gormDB, sqlDB, schemaName
 }
@@ -330,7 +111,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 		t.Fatalf("query version failed: %v", err)
 	}
 	t.Logf("connected primary=%s(%s) secondary=%s(%s) version=%q",
-		cfg.primary.database, schemaA, cfg.secondary.database, schemaB, pgVersion)
+		cfg.primary.Database, schemaA, cfg.secondary.Database, schemaB, pgVersion)
 
 	mgrA, err := tx.NewManager(dbA)
 	if err != nil {

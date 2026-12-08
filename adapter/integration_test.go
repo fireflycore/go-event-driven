@@ -4,16 +4,10 @@ package adapter_test
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +16,7 @@ import (
 	"github.com/fireflycore/go-event-driven/adapter"
 	"github.com/fireflycore/go-event-driven/consumer"
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
 	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
@@ -31,8 +26,6 @@ import (
 	"github.com/fireflycore/go-micro/logger"
 	"github.com/fireflycore/go-micro/service"
 	"github.com/fireflycore/gormx/tx"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -44,289 +37,30 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 )
 
-type bridgeITConfig struct {
-	pgHost       string
-	pgPort       uint16
-	pgDB         string
-	pgUser       string
-	pgPassword   string
-	pgCACert     string
-	pgClientCert string
-	pgClientKey  string
-
-	natsURL      string
-	natsStream   string
-	natsConsumer string
-	natsEnv      string
-	natsProvider string
-	natsPubCfg   natsjs.ClientConfig
-	natsConsCfg  natsjs.ClientConfig
-}
-
-func loadBridgeITConfig(t *testing.T) bridgeITConfig {
+func openBridgeTestSchema(t *testing.T, cfg eventtest.PostgresConfig) (*gorm.DB, *sql.DB, string) {
 	t.Helper()
-	var missing []string
-
-	pgCertDir := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CERT_DIR"))
-	pgCA := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CA_CERT"))
-	pgCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CLIENT_CERT"))
-	pgKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CLIENT_KEY"))
-	if pgCertDir != "" {
-		if pgCA == "" {
-			pgCA = filepath.Join(pgCertDir, "ca.pem")
-		}
-		if pgCert == "" {
-			pgCert = filepath.Join(pgCertDir, "client.pem")
-		}
-		if pgKey == "" {
-			pgKey = filepath.Join(pgCertDir, "client-key.pem")
-		}
-	}
-
-	natsURL := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_URL"))
-	natsStream := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_STREAM"))
-	natsConsumer := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CONSUMER"))
-	natsEnv := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_ENV"))
-	if natsEnv == "" {
-		natsEnv = "it_m1"
-	}
-	natsProvider := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PROVIDER_APP_ID"))
-	if natsProvider == "" {
-		natsProvider = "firefly_it"
-	}
-	natsCertDir := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CERT_DIR"))
-	natsCA := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CA_CERT"))
-	pubCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_CERT"))
-	pubKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_KEY"))
-	pubCredsPath := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_CREDS"))
-	consCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CONSUMER_CERT"))
-	consKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CONSUMER_KEY"))
-	consCredsPath := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CONSUMER_CREDS"))
-	if natsCertDir != "" {
-		if natsCA == "" {
-			natsCA = filepath.Join(natsCertDir, "ca.pem")
-		}
-		if pubCert == "" {
-			pubCert = filepath.Join(natsCertDir, "publisher.pem")
-		}
-		if pubKey == "" {
-			pubKey = filepath.Join(natsCertDir, "publisher-key.pem")
-		}
-		if pubCredsPath == "" {
-			pubCredsPath = filepath.Join(natsCertDir, "publisher.json")
-		}
-		if consCert == "" {
-			consCert = filepath.Join(natsCertDir, "consumer.pem")
-		}
-		if consKey == "" {
-			consKey = filepath.Join(natsCertDir, "consumer-key.pem")
-		}
-		if consCredsPath == "" {
-			consCredsPath = filepath.Join(natsCertDir, "consumer.json")
-		}
-	}
-
-	req := func(name, val string) string {
-		val = strings.TrimSpace(val)
-		if val == "" {
-			missing = append(missing, name)
-		}
-		return val
-	}
-
-	pgHost := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_HOST"))
-	pgPortRaw := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_PORT"))
-	if addr := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_ADDR")); addr != "" && (pgHost == "" || pgPortRaw == "") {
-		h, p, splitErr := net.SplitHostPort(addr)
-		if splitErr != nil {
-			t.Fatalf("invalid FIREFLY_IT_PG_ADDR=%q: %v", addr, splitErr)
-		}
-		if pgHost == "" {
-			pgHost = h
-		}
-		if pgPortRaw == "" {
-			pgPortRaw = p
-		}
-	}
-	pgHost = req("FIREFLY_IT_PG_ADDR (or FIREFLY_IT_PG_HOST)", pgHost)
-	pgPortRaw = req("FIREFLY_IT_PG_ADDR (or FIREFLY_IT_PG_PORT)", pgPortRaw)
-	pgDB := req("FIREFLY_IT_PG_DB", os.Getenv("FIREFLY_IT_PG_DB"))
-	pgUser := req("FIREFLY_IT_PG_USER", os.Getenv("FIREFLY_IT_PG_USER"))
-	pgPassword := req("FIREFLY_IT_PG_PASSWORD", os.Getenv("FIREFLY_IT_PG_PASSWORD"))
-	pgCA = req("FIREFLY_IT_PG_CA_CERT", pgCA)
-	pgCert = req("FIREFLY_IT_PG_CLIENT_CERT", pgCert)
-	pgKey = req("FIREFLY_IT_PG_CLIENT_KEY", pgKey)
-
-	natsURL = req("FIREFLY_IT_NATS_URL", natsURL)
-	natsStream = req("FIREFLY_IT_NATS_STREAM", natsStream)
-	natsConsumer = req("FIREFLY_IT_NATS_CONSUMER", natsConsumer)
-	natsCA = req("FIREFLY_IT_NATS_CA_CERT", natsCA)
-	pubCert = req("FIREFLY_IT_NATS_PUBLISHER_CERT", pubCert)
-	pubKey = req("FIREFLY_IT_NATS_PUBLISHER_KEY", pubKey)
-	consCert = req("FIREFLY_IT_NATS_CONSUMER_CERT", consCert)
-	consKey = req("FIREFLY_IT_NATS_CONSUMER_KEY", consKey)
-
-	var pgPort uint16
-	if pgPortRaw != "" {
-		var p int
-		if _, err := fmt.Sscanf(pgPortRaw, "%d", &p); err != nil || p <= 0 || p > 65535 {
-			t.Fatalf("invalid FIREFLY_IT_PG_PORT=%q", pgPortRaw)
-		}
-		pgPort = uint16(p)
-	}
-
-	if len(missing) > 0 {
-		t.Fatalf("missing required remote integration test env vars: %s", strings.Join(missing, ", "))
-	}
-
-	hostLower := strings.ToLower(pgHost)
-	if hostLower == "localhost" || hostLower == "127.0.0.1" || hostLower == "::1" {
-		t.Fatalf("remote PG integration test forbids localhost target: %s", pgHost)
-	}
-	u, err := url.Parse(natsURL)
-	if err != nil {
-		t.Fatalf("invalid FIREFLY_IT_NATS_URL: %v", err)
-	}
-	natsHostLower := strings.ToLower(u.Hostname())
-	if natsHostLower == "localhost" || natsHostLower == "127.0.0.1" || natsHostLower == "::1" {
-		t.Fatalf("remote NATS integration test forbids localhost target: %s", natsURL)
-	}
-
-	pubCreds := loadNATSCreds(t, pubCredsPath, "FIREFLY_IT_NATS_PUBLISHER_USER", "FIREFLY_IT_NATS_PUBLISHER_PASSWORD", "FIREFLY_IT_NATS_PUBLISHER_INBOX_PREFIX")
-	consCreds := loadNATSCreds(t, consCredsPath, "FIREFLY_IT_NATS_CONSUMER_USER", "FIREFLY_IT_NATS_CONSUMER_PASSWORD", "FIREFLY_IT_NATS_CONSUMER_INBOX_PREFIX")
-
-	return bridgeITConfig{
-		pgHost:       pgHost,
-		pgPort:       pgPort,
-		pgDB:         pgDB,
-		pgUser:       pgUser,
-		pgPassword:   pgPassword,
-		pgCACert:     pgCA,
-		pgClientCert: pgCert,
-		pgClientKey:  pgKey,
-		natsURL:      natsURL,
-		natsStream:   natsStream,
-		natsConsumer: natsConsumer,
-		natsEnv:      natsEnv,
-		natsProvider: natsProvider,
-		natsPubCfg: natsjs.ClientConfig{
-			URL:         natsURL,
-			Name:        "firefly-microbridge-it-pub",
-			Credentials: pubCreds,
-			TLS: natsjs.TLSConfig{
-				CACertPath:     natsCA,
-				ClientCertPath: pubCert,
-				ClientKeyPath:  pubKey,
-			},
-		},
-		natsConsCfg: natsjs.ClientConfig{
-			URL:         natsURL,
-			Name:        "firefly-microbridge-it-cons",
-			Credentials: consCreds,
-			TLS: natsjs.TLSConfig{
-				CACertPath:     natsCA,
-				ClientCertPath: consCert,
-				ClientKeyPath:  consKey,
-			},
-		},
-	}
-}
-
-func loadNATSCreds(t *testing.T, path, userEnv, passEnv, inboxEnv string) natsjs.Credentials {
-	t.Helper()
-	var creds natsjs.Credentials
-	if path != "" {
-		loaded, err := natsjs.LoadCredentialsFile(path)
-		if err != nil {
-			t.Fatalf("load NATS credentials file %s: %v", path, err)
-		}
-		creds = loaded
-	}
-	if v := strings.TrimSpace(os.Getenv(userEnv)); v != "" {
-		creds.User = v
-	}
-	if v := strings.TrimSpace(os.Getenv(passEnv)); v != "" {
-		creds.Password = v
-	}
-	if v := strings.TrimSpace(os.Getenv(inboxEnv)); v != "" {
-		creds.InboxPrefix = v
-	}
-	if err := creds.Validate(); err != nil {
-		t.Fatalf("incomplete NATS credentials for %s/%s/%s: %v", userEnv, passEnv, inboxEnv, err)
-	}
-	return creds
-}
-
-func openBridgeTestSchema(t *testing.T, cfg bridgeITConfig) (*gorm.DB, *sql.DB, string) {
-	t.Helper()
-	caPEM, err := os.ReadFile(cfg.pgCACert)
-	if err != nil {
-		t.Fatalf("read PG CA cert: %v", err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		t.Fatalf("parse PG CA cert failed")
-	}
-	clientCert, err := tls.LoadX509KeyPair(cfg.pgClientCert, cfg.pgClientKey)
-	if err != nil {
-		t.Fatalf("load PG client cert/key: %v", err)
-	}
-	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		RootCAs:      pool,
-		Certificates: []tls.Certificate{clientCert},
-		ServerName:   cfg.pgHost,
-	}
-	if ip := net.ParseIP(cfg.pgHost); ip != nil {
-		tlsCfg.ServerName = cfg.pgHost
-	}
-
-	openWithSchema := func(schema string) *sql.DB {
-		connCfg, err := pgx.ParseConfig("")
-		if err != nil {
-			t.Fatalf("pgx.ParseConfig: %v", err)
-		}
-		connCfg.Host = cfg.pgHost
-		connCfg.Port = cfg.pgPort
-		connCfg.Database = cfg.pgDB
-		connCfg.User = cfg.pgUser
-		connCfg.Password = cfg.pgPassword
-		connCfg.TLSConfig = tlsCfg
-		if schema != "" {
-			connCfg.RuntimeParams["search_path"] = schema
-		}
-		db := stdlib.OpenDB(*connCfg)
-		db.SetMaxOpenConns(8)
-		db.SetMaxIdleConns(4)
-		return db
-	}
-
 	schema := fmt.Sprintf("microbridge_it_%d", time.Now().UTC().UnixNano())
-	adminDB := openWithSchema("")
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, _ = adminDB.ExecContext(ctx, fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, schema))
-		_ = adminDB.Close()
-	})
+	adminDB := eventtest.OpenPostgres(t, cfg, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := adminDB.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schema)); err != nil {
-		t.Fatalf("create isolated schema %s: %v", schema, err)
+		t.Fatal(err)
 	}
-
-	sqlDB := openWithSchema(schema)
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	gormDB, err := gorm.Open(
-		postgres.New(postgres.Config{
-			Conn: sqlDB,
-		}),
-		&gorm.Config{
-			Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-		},
-	)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := adminDB.ExecContext(ctx, fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, schema)); err != nil {
+			t.Errorf("cleanup schema: %v", err)
+		}
+	})
+	sqlDB := eventtest.OpenPostgres(t, cfg, schema)
+	gormDB, err := gorm.Open(postgres.New(postgres.Config{
+		Conn: sqlDB,
+	}), &gorm.Config{
+		Logger: gormlogger.Discard,
+	})
 	if err != nil {
-		t.Fatalf("gorm.Open: %v", err)
+		t.Fatal(err)
 	}
 	return gormDB, sqlDB, schema
 }
@@ -343,8 +77,9 @@ func (bridgeProjection) TableName() string {
 }
 
 func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
-	cfg := loadBridgeITConfig(t)
-	gormDB, sqlDB, _ := openBridgeTestSchema(t, cfg)
+	pgConfig := eventtest.LoadPostgres(t)
+	cfg := eventtest.LoadNATS(t, "publisher", "consumer")
+	gormDB, sqlDB, _ := openBridgeTestSchema(t, pgConfig)
 	ctx := context.Background()
 
 	// 1. 启动门控校验：迁移未执行前，Runtime.Start 必须拒绝拉起任何后台 Worker。
@@ -388,30 +123,30 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	srvLog := logger.NewServerLogger(zap.NewNop())
 
 	// 4. 连接真实 NATS JetStream（发布者 + 消费者独立 mTLS/最小 ACL 账号）。
-	pubNC, pubJS, err := natsjs.Connect(cfg.natsPubCfg)
+	pubNC, pubJS, err := natsjs.Connect(cfg.Publisher)
 	if err != nil {
 		t.Fatalf("connect NATS publisher: %v", err)
 	}
-	consNC, consJS, err := natsjs.Connect(cfg.natsConsCfg)
+	consNC, consJS, err := natsjs.Connect(cfg.Subscriber)
 	if err != nil {
 		pubNC.Close()
 		t.Fatalf("connect NATS consumer: %v", err)
 	}
 
-	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.natsEnv, cfg.natsProvider)
-	natsPub, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.natsStream, subjectPrefix))
+	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppID)
+	natsPub, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
 	}
-	pullCons, err := natsjs.NewPullConsumer(consJS, natsjs.DefaultConsumerConfig(cfg.natsStream, cfg.natsConsumer, cfg.natsEnv))
+	pullCons, err := natsjs.NewPullConsumer(consJS, natsjs.DefaultConsumerConfig(cfg.Stream, cfg.Consumer, cfg.Env))
 	if err != nil {
 		t.Fatalf("NewPullConsumer: %v", err)
 	}
 
 	// 5. 装配事件契约、adapter.OutboxAdapter、Relay、Consumer（带 Trace Link）、Quarantine 与 Metrics。
 	identity, err := adapter.ProducerIdentityFromAppConfig(&app.Config{
-		Id:  cfg.natsProvider,
-		Env: cfg.natsEnv,
+		Id:  cfg.ProviderAppID,
+		Env: cfg.Env,
 	})
 	if err != nil {
 		t.Fatalf("ProducerIdentityFromAppConfig: %v", err)
@@ -586,8 +321,8 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 					EventType:     eventType,
 					HandlerMode:   event.HandlerModeTransactional,
 				},
-				AllowedEnv:          cfg.natsEnv,
-				AllowedSourceAppIDs: []string{cfg.natsProvider},
+				AllowedEnv:          cfg.Env,
+				AllowedSourceAppIDs: []string{cfg.ProviderAppID},
 				Handler:             tracedHandler,
 			},
 		},

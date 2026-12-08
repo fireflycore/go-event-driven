@@ -4,16 +4,9 @@ package consumer_test
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,298 +15,18 @@ import (
 	"github.com/fireflycore/go-event-driven/consumer"
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
+	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
 	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/relay"
 	"github.com/fireflycore/gormx/tx"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
-
-type e2eConfig struct {
-	pgHost       string
-	pgPort       uint16
-	pgDB         string
-	pgUser       string
-	pgPassword   string
-	pgCACert     string
-	pgClientCert string
-	pgClientKey  string
-
-	natsURL      string
-	natsStream   string
-	natsConsumer string
-	natsEnv      string
-	natsProvider string
-	natsPubCfg   natsjs.ClientConfig
-	natsConsCfg  natsjs.ClientConfig
-}
-
-func loadE2EConfig(t *testing.T) e2eConfig {
-	t.Helper()
-	var missing []string
-
-	// PostgreSQL 配置
-	pgCertDir := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CERT_DIR"))
-	pgCA := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CA_CERT"))
-	pgCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CLIENT_CERT"))
-	pgKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CLIENT_KEY"))
-	if pgCertDir != "" {
-		if pgCA == "" {
-			pgCA = filepath.Join(pgCertDir, "ca.pem")
-		}
-		if pgCert == "" {
-			pgCert = filepath.Join(pgCertDir, "client.pem")
-		}
-		if pgKey == "" {
-			pgKey = filepath.Join(pgCertDir, "client-key.pem")
-		}
-	}
-
-	// NATS 配置
-	natsURL := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_URL"))
-	natsStream := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_STREAM"))
-	natsConsumer := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CONSUMER"))
-	natsEnv := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_ENV"))
-	if natsEnv == "" {
-		natsEnv = "it_m1"
-	}
-	natsProvider := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PROVIDER_APP_ID"))
-	if natsProvider == "" {
-		natsProvider = "firefly_it"
-	}
-	natsCertDir := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CERT_DIR"))
-	natsCA := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CA_CERT"))
-	pubCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_CERT"))
-	pubKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_KEY"))
-	pubCredsPath := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_PUBLISHER_CREDS"))
-	consCert := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CONSUMER_CERT"))
-	consKey := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CONSUMER_KEY"))
-	consCredsPath := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_CONSUMER_CREDS"))
-	if natsCertDir != "" {
-		if natsCA == "" {
-			natsCA = filepath.Join(natsCertDir, "ca.pem")
-		}
-		if pubCert == "" {
-			pubCert = filepath.Join(natsCertDir, "publisher.pem")
-		}
-		if pubKey == "" {
-			pubKey = filepath.Join(natsCertDir, "publisher-key.pem")
-		}
-		if pubCredsPath == "" {
-			pubCredsPath = filepath.Join(natsCertDir, "publisher.json")
-		}
-		if consCert == "" {
-			consCert = filepath.Join(natsCertDir, "consumer.pem")
-		}
-		if consKey == "" {
-			consKey = filepath.Join(natsCertDir, "consumer-key.pem")
-		}
-		if consCredsPath == "" {
-			consCredsPath = filepath.Join(natsCertDir, "consumer.json")
-		}
-	}
-
-	checkFile := func(name, path string) {
-		if path == "" {
-			missing = append(missing, name)
-			return
-		}
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
-			missing = append(missing, fmt.Sprintf("%s=%q not readable file", name, path))
-		}
-	}
-	checkFile("FIREFLY_IT_PG_CA_CERT", pgCA)
-	checkFile("FIREFLY_IT_PG_CLIENT_CERT", pgCert)
-	checkFile("FIREFLY_IT_PG_CLIENT_KEY", pgKey)
-	checkFile("FIREFLY_IT_NATS_CA_CERT", natsCA)
-	checkFile("FIREFLY_IT_NATS_PUBLISHER_CERT", pubCert)
-	checkFile("FIREFLY_IT_NATS_PUBLISHER_KEY", pubKey)
-	checkFile("FIREFLY_IT_NATS_PUBLISHER_CREDS", pubCredsPath)
-	checkFile("FIREFLY_IT_NATS_CONSUMER_CERT", consCert)
-	checkFile("FIREFLY_IT_NATS_CONSUMER_KEY", consKey)
-	checkFile("FIREFLY_IT_NATS_CONSUMER_CREDS", consCredsPath)
-
-	if natsURL == "" {
-		missing = append(missing, "FIREFLY_IT_NATS_URL")
-	}
-	if natsStream == "" {
-		missing = append(missing, "FIREFLY_IT_NATS_STREAM")
-	}
-	if natsConsumer == "" {
-		missing = append(missing, "FIREFLY_IT_NATS_CONSUMER")
-	}
-
-	cfg := e2eConfig{
-		pgCACert:     pgCA,
-		pgClientCert: pgCert,
-		pgClientKey:  pgKey,
-		natsURL:      natsURL,
-		natsStream:   natsStream,
-		natsConsumer: natsConsumer,
-		natsEnv:      natsEnv,
-		natsProvider: natsProvider,
-	}
-
-	if rawDSN := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_DSN")); rawDSN != "" {
-		if err := parsePGDSNInto(rawDSN, &cfg); err != nil {
-			missing = append(missing, "FIREFLY_IT_PG_DSN invalid: "+err.Error())
-		}
-	} else {
-		addr := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_ADDR"))
-		cfg.pgDB = strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_DB"))
-		cfg.pgUser = strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_USER"))
-		cfg.pgPassword = os.Getenv("FIREFLY_IT_PG_PASSWORD")
-		if addr == "" {
-			missing = append(missing, "FIREFLY_IT_PG_ADDR (or FIREFLY_IT_PG_DSN)")
-		} else {
-			h, p, err := net.SplitHostPort(addr)
-			if err != nil {
-				cfg.pgHost = addr
-				cfg.pgPort = 5432
-			} else {
-				cfg.pgHost = h
-				var parsedPort uint16
-				if _, err := fmt.Sscanf(p, "%d", &parsedPort); err != nil || parsedPort == 0 {
-					missing = append(missing, "FIREFLY_IT_PG_ADDR invalid port")
-				} else {
-					cfg.pgPort = parsedPort
-				}
-			}
-		}
-		if cfg.pgDB == "" {
-			missing = append(missing, "FIREFLY_IT_PG_DB")
-		}
-		if cfg.pgUser == "" {
-			missing = append(missing, "FIREFLY_IT_PG_USER")
-		}
-		if cfg.pgPassword == "" {
-			missing = append(missing, "FIREFLY_IT_PG_PASSWORD")
-		}
-	}
-
-	if len(missing) > 0 {
-		t.Fatalf("missing remote PG+NATS E2E integration test configuration (refusing to fallback or skip): %s", strings.Join(missing, "; "))
-	}
-
-	pubCreds, err := natsjs.LoadCredentialsFile(pubCredsPath)
-	if err != nil {
-		t.Fatalf("load publisher creds: %v", err)
-	}
-	consCreds, err := natsjs.LoadCredentialsFile(consCredsPath)
-	if err != nil {
-		t.Fatalf("load consumer creds: %v", err)
-	}
-
-	serverName := strings.TrimSpace(os.Getenv("FIREFLY_IT_NATS_SERVER_NAME"))
-	cfg.natsPubCfg = natsjs.ClientConfig{
-		URL:            natsURL,
-		Credentials:    pubCreds,
-		ConnectTimeout: 10 * time.Second,
-		Name:           "go-event-driven-e2e-publisher",
-		TLS: natsjs.TLSConfig{
-			CACertPath:     natsCA,
-			ClientCertPath: pubCert,
-			ClientKeyPath:  pubKey,
-			ServerName:     serverName,
-		},
-	}
-	cfg.natsConsCfg = natsjs.ClientConfig{
-		URL:            natsURL,
-		Credentials:    consCreds,
-		ConnectTimeout: 10 * time.Second,
-		Name:           "go-event-driven-e2e-consumer",
-		TLS: natsjs.TLSConfig{
-			CACertPath:     natsCA,
-			ClientCertPath: consCert,
-			ClientKeyPath:  consKey,
-			ServerName:     serverName,
-		},
-	}
-	return cfg
-}
-
-func parsePGDSNInto(raw string, cfg *e2eConfig) error {
-	if strings.HasPrefix(raw, "postgres://") || strings.HasPrefix(raw, "postgresql://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return err
-		}
-		cfg.pgHost = u.Hostname()
-		cfg.pgPort = 5432
-		if p := u.Port(); p != "" {
-			if _, err := fmt.Sscanf(p, "%d", &cfg.pgPort); err != nil || cfg.pgPort == 0 {
-				return errors.New("invalid port")
-			}
-		}
-		cfg.pgDB = strings.TrimPrefix(u.Path, "/")
-		if u.User != nil {
-			cfg.pgUser = u.User.Username()
-			cfg.pgPassword, _ = u.User.Password()
-		}
-		return nil
-	}
-	parsed, err := pgx.ParseConfig(raw)
-	if err != nil {
-		return err
-	}
-	cfg.pgHost = parsed.Host
-	cfg.pgPort = parsed.Port
-	cfg.pgDB = parsed.Database
-	cfg.pgUser = parsed.User
-	cfg.pgPassword = parsed.Password
-	return nil
-}
-
-func openE2EPG(t *testing.T, cfg e2eConfig, searchPath string) *sql.DB {
-	t.Helper()
-	caPEM, err := os.ReadFile(cfg.pgCACert)
-	if err != nil {
-		t.Fatalf("read pg ca: %v", err)
-	}
-	caPool := x509.NewCertPool()
-	if !caPool.AppendCertsFromPEM(caPEM) {
-		t.Fatal("append pg ca failed")
-	}
-	clientCert, err := tls.LoadX509KeyPair(cfg.pgClientCert, cfg.pgClientKey)
-	if err != nil {
-		t.Fatalf("load pg client cert: %v", err)
-	}
-	connCfg, err := pgx.ParseConfig(fmt.Sprintf("host=%s port=%d dbname=%s user=%s sslmode=require TimeZone=UTC",
-		cfg.pgHost, cfg.pgPort, cfg.pgDB, cfg.pgUser))
-	if err != nil {
-		t.Fatalf("parse pgx config: %v", err)
-	}
-	connCfg.Password = cfg.pgPassword
-	connCfg.TLSConfig = &tls.Config{
-		RootCAs:      caPool,
-		Certificates: []tls.Certificate{clientCert},
-		ServerName:   cfg.pgHost,
-		MinVersion:   tls.VersionTLS12,
-	}
-	if searchPath != "" {
-		connCfg.RuntimeParams["search_path"] = searchPath
-	}
-	db := stdlib.OpenDB(*connCfg)
-	db.SetMaxOpenConns(6)
-	db.SetMaxIdleConns(2)
-	t.Cleanup(func() {
-		_ = db.Close()
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("ping pg: %v", err)
-	}
-	return db
-}
 
 type userSnapshotPayload struct {
 	AppID  string `json:"app_id"`
@@ -322,12 +35,13 @@ type userSnapshotPayload struct {
 }
 
 func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
-	cfg := loadE2EConfig(t)
+	pgConfig := eventtest.LoadPostgres(t)
+	cfg := eventtest.LoadNATS(t, "publisher", "consumer")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	// 1. PostgreSQL 独占 schema 初始化 + 显式迁移 + 投影表。
-	adminSQL := openE2EPG(t, cfg, "")
+	adminSQL := eventtest.OpenPostgres(t, pgConfig, "")
 	schemaName := fmt.Sprintf("it_e2e_m1_%d", time.Now().UnixNano())
 	if _, err := adminSQL.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schemaName)); err != nil {
 		t.Fatalf("create schema %s: %v", schemaName, err)
@@ -340,7 +54,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		}
 	})
 
-	sqlDB := openE2EPG(t, cfg, schemaName)
+	sqlDB := eventtest.OpenPostgres(t, pgConfig, schemaName)
 	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
@@ -368,7 +82,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	}
 
 	// 2. 分别用发布凭证与消费凭证建立两条隔离的 NATS JetStream 连接并验证绑定。
-	pubNC, pubJS, err := natsjs.Connect(cfg.natsPubCfg)
+	pubNC, pubJS, err := natsjs.Connect(cfg.Publisher)
 	if err != nil {
 		t.Fatalf("connect publisher NATS: %v", err)
 	}
@@ -377,13 +91,13 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	})
 
 	consAsyncErrs := make(chan error, 8)
-	cfg.natsConsCfg.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	cfg.Subscriber.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		select {
 		case consAsyncErrs <- err:
 		default:
 		}
 	}
-	consNC, consJS, err := natsjs.Connect(cfg.natsConsCfg)
+	consNC, consJS, err := natsjs.Connect(cfg.Subscriber)
 	if err != nil {
 		t.Fatalf("connect consumer NATS: %v", err)
 	}
@@ -391,8 +105,8 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		consNC.Close()
 	})
 
-	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.natsEnv, cfg.natsProvider)
-	jsPublisher, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.natsStream, subjectPrefix))
+	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppID)
+	jsPublisher, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
 	}
@@ -400,7 +114,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		t.Fatalf("publisher VerifyBinding: %v", err)
 	}
 
-	pullConsumer, err := natsjs.NewPullConsumer(consJS, natsjs.DefaultConsumerConfig(cfg.natsStream, cfg.natsConsumer, cfg.natsEnv))
+	pullConsumer, err := natsjs.NewPullConsumer(consJS, natsjs.DefaultConsumerConfig(cfg.Stream, cfg.Consumer, cfg.Env))
 	if err != nil {
 		t.Fatalf("NewPullConsumer: %v", err)
 	}
@@ -437,8 +151,8 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	}
 
 	builder, err := event.NewBuilder(event.ProducerIdentity{
-		Env:          cfg.natsEnv,
-		ServiceAppID: cfg.natsProvider,
+		Env:          cfg.Env,
+		ServiceAppID: cfg.ProviderAppID,
 	}, reg)
 	if err != nil {
 		t.Fatalf("NewBuilder: %v", err)
@@ -510,8 +224,8 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 						MaxDeliver: -1,
 					},
 				},
-				AllowedEnv:          cfg.natsEnv,
-				AllowedSourceAppIDs: []string{cfg.natsProvider},
+				AllowedEnv:          cfg.Env,
+				AllowedSourceAppIDs: []string{cfg.ProviderAppID},
 				Handler: func(txCtx context.Context, env *event.Envelope) error {
 					if env.AggregateID != targetAggID {
 						return nil
@@ -555,8 +269,8 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 						MaxDeliver: -1,
 					},
 				},
-				AllowedEnv:          cfg.natsEnv,
-				AllowedSourceAppIDs: []string{cfg.natsProvider},
+				AllowedEnv:          cfg.Env,
+				AllowedSourceAppIDs: []string{cfg.ProviderAppID},
 				Handler: func(context.Context, *event.Envelope) error {
 					return nil
 				},
@@ -664,7 +378,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		EventID:          v12ID,
 		EventType:        "it.user.snapshot_updated.v1",
 		SpecVersion:      event.SpecVersionV1,
-		SourceAppID:      cfg.natsProvider,
+		SourceAppID:      cfg.ProviderAppID,
 		TenantID:         "tenant_e2e",
 		AggregateType:    "app_user",
 		AggregateID:      targetAggID,
@@ -703,7 +417,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	// 7. 验证消费端最小运行凭证不得越权创建 Consumer（明确收到服务端 Permissions Violation）。
 	deniedCtx, deniedCancel := context.WithTimeout(ctx, 2*time.Second)
 	defer deniedCancel()
-	_, createConsErr := consJS.CreateConsumer(deniedCtx, cfg.natsStream, jetstream.ConsumerConfig{
+	_, createConsErr := consJS.CreateConsumer(deniedCtx, cfg.Stream, jetstream.ConsumerConfig{
 		Durable:   "FF_IT_UNAUTHORIZED_CONSUMER",
 		AckPolicy: jetstream.AckExplicitPolicy,
 	})
