@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"errors"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
@@ -49,7 +48,7 @@ func (Record) TableName() string {
 // 显式执行 uint64 -> BIGINT 安全范围校验并防御性拷贝不可变 EnvelopeBytes。
 func NewRecordFromPrepared(prepared *event.PreparedEvent, now time.Time) (*Record, error) {
 	if prepared == nil {
-		return nil, errors.New("outbox: nil prepared event")
+		return nil, ErrNilPreparedEvent
 	}
 	if err := prepared.Validate(); err != nil {
 		return nil, err
