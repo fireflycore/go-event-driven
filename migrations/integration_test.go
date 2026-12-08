@@ -262,15 +262,19 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		}
 		totalApplied += len(result.records)
 	}
-	if totalApplied != 1 {
-		t.Fatalf("concurrent Apply must apply v1 exactly once, got %d", totalApplied)
+	allMigrations, err := migrations.Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totalApplied != len(allMigrations) {
+		t.Fatalf("concurrent Apply must apply each migration exactly once, got %d", totalApplied)
 	}
 	applied, err := migrations.Applied(ctx, db)
 	if err != nil {
 		t.Fatalf("Applied failed: %v", err)
 	}
-	if len(applied) != 1 || applied[0].Version != 1 {
-		t.Fatalf("expected 1 applied migration (v1), got %+v", applied)
+	if len(applied) != len(allMigrations) || applied[0].Version != 1 {
+		t.Fatalf("unexpected applied migrations: %+v", applied)
 	}
 	secondRun, err := migrations.Apply(ctx, db)
 	if err != nil {
@@ -569,4 +573,46 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 			t.Fatal("expected FK ON DELETE RESTRICT to reject deleting quarantine row with command audit")
 		}
 	})
+	t.Run("v1 upgrade preserves existing command retry identity", func(t *testing.T) {
+		// 仅在本轮独占 schema 内还原 v1，保留前面验证中已有的隔离与审批记录。
+		for _, statement := range []string{
+			`ALTER TABLE sys_event_quarantine DROP COLUMN target_consumer_scope`,
+			`ALTER TABLE sys_event_quarantine_command DROP COLUMN target_consumer_scope`,
+			`DELETE FROM sys_event_schema_migrations WHERE version = 2`,
+		} {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		applied, err := migrations.Apply(ctx, db)
+		if err != nil || len(applied) != 1 || applied[0].Version != 2 {
+			t.Fatalf("v1 upgrade failed: applied=%+v err=%v", applied, err)
+		}
+		var quarantineID, originalID string
+		if err := db.QueryRowContext(ctx, `SELECT quarantine_id, id FROM sys_event_quarantine_command WHERE command_idempotency_key = 'redrive-op-001'`).Scan(&quarantineID, &originalID); err != nil {
+			t.Fatal(err)
+		}
+		store, err := quarantine.NewPGStore(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command, err := store.RequestRedrive(ctx, quarantine.RedriveRequest{
+			QuarantineID:          quarantineID,
+			CommandIdempotencyKey: "redrive-op-001",
+			ExpectedClaimToken:    0,
+			ActorUserID:           "ops-admin",
+			Reason:                "fixed downstream bug",
+		})
+		if err != nil || command.ID != originalID || command.TargetConsumerScope != "authz.user_projection" {
+			t.Fatalf("historical command lost idempotency after upgrade: command=%+v err=%v", command, err)
+		}
+		record, err := store.GetByID(ctx, quarantineID)
+		if err != nil || record.ConsumerScope != "authz.user_projection" || record.TargetConsumerScope != record.ConsumerScope || string(record.RawPayload) != "raw" {
+			t.Fatalf("historical intake or payload changed: record=%+v err=%v", record, err)
+		}
+		if err := migrations.VerifyApplied(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 }

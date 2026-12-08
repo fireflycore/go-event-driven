@@ -46,26 +46,28 @@ const (
 
 // Record 映射 sys_event_quarantine 标准基础设施表。
 type Record struct {
-	ID            string     `gorm:"column:id;type:uuid;primaryKey"`
-	ConsumerScope string     `gorm:"column:consumer_scope;type:text;not null"`
-	RecoveryKey   string     `gorm:"column:recovery_key;type:text;not null"`
-	EventID       *string    `gorm:"column:event_id;type:uuid"`
-	OriginRef     string     `gorm:"column:origin_ref;type:text;not null"`
-	Subject       string     `gorm:"column:subject;type:text;not null"`
-	RawPayload    []byte     `gorm:"column:raw_payload;type:bytea;not null"`
-	SafeHeaders   string     `gorm:"column:safe_headers;type:jsonb;not null;default:'{}'"`
-	PayloadDigest string     `gorm:"column:payload_digest;type:text;not null"`
-	ReasonCode    string     `gorm:"column:reason_code;type:text;not null"`
-	Status        Status     `gorm:"column:status;type:text;not null"`
-	FailureCount  int32      `gorm:"column:failure_count;type:integer;not null;default:1"`
-	ClaimToken    int64      `gorm:"column:claim_token;type:bigint;not null;default:0"`
-	LockedUntil   *time.Time `gorm:"column:locked_until;type:timestamptz"`
-	NextRetryAt   *time.Time `gorm:"column:next_retry_at;type:timestamptz"`
-	LastError     string     `gorm:"column:last_error;type:text;not null;default:''"`
-	LastCommandID *string    `gorm:"column:last_command_id;type:uuid"`
-	CreatedAt     time.Time  `gorm:"column:created_at;type:timestamptz;not null"`
-	UpdatedAt     time.Time  `gorm:"column:updated_at;type:timestamptz;not null"`
-	ResolvedAt    *time.Time `gorm:"column:resolved_at;type:timestamptz"`
+	ID            string `gorm:"column:id;type:uuid;primaryKey"`
+	ConsumerScope string `gorm:"column:consumer_scope;type:text;not null"`
+	// TargetConsumerScope 仅由受控重驱命令设置；ConsumerScope 保留原接收职责。
+	TargetConsumerScope string     `gorm:"column:target_consumer_scope;type:text;not null;default:''"`
+	RecoveryKey         string     `gorm:"column:recovery_key;type:text;not null"`
+	EventID             *string    `gorm:"column:event_id;type:uuid"`
+	OriginRef           string     `gorm:"column:origin_ref;type:text;not null"`
+	Subject             string     `gorm:"column:subject;type:text;not null"`
+	RawPayload          []byte     `gorm:"column:raw_payload;type:bytea;not null"`
+	SafeHeaders         string     `gorm:"column:safe_headers;type:jsonb;not null;default:'{}'"`
+	PayloadDigest       string     `gorm:"column:payload_digest;type:text;not null"`
+	ReasonCode          string     `gorm:"column:reason_code;type:text;not null"`
+	Status              Status     `gorm:"column:status;type:text;not null"`
+	FailureCount        int32      `gorm:"column:failure_count;type:integer;not null;default:1"`
+	ClaimToken          int64      `gorm:"column:claim_token;type:bigint;not null;default:0"`
+	LockedUntil         *time.Time `gorm:"column:locked_until;type:timestamptz"`
+	NextRetryAt         *time.Time `gorm:"column:next_retry_at;type:timestamptz"`
+	LastError           string     `gorm:"column:last_error;type:text;not null;default:''"`
+	LastCommandID       *string    `gorm:"column:last_command_id;type:uuid"`
+	CreatedAt           time.Time  `gorm:"column:created_at;type:timestamptz;not null"`
+	UpdatedAt           time.Time  `gorm:"column:updated_at;type:timestamptz;not null"`
+	ResolvedAt          *time.Time `gorm:"column:resolved_at;type:timestamptz"`
 }
 
 // TableName 返回固定物理表名。
@@ -77,6 +79,7 @@ func (Record) TableName() string {
 type CommandRecord struct {
 	ID                    string                 `gorm:"column:id;type:uuid;primaryKey"`
 	QuarantineID          string                 `gorm:"column:quarantine_id;type:uuid;not null"`
+	TargetConsumerScope   string                 `gorm:"column:target_consumer_scope;type:text;not null;default:''"`
 	CommandIdempotencyKey string                 `gorm:"column:command_idempotency_key;type:text;not null"`
 	Action                CommandAction          `gorm:"column:action;type:text;not null"`
 	ExpectedStatus        Status                 `gorm:"column:expected_status;type:text;not null"`
