@@ -28,6 +28,14 @@ func TestEmbeddedMigrationsMetadata(t *testing.T) {
 			t.Fatalf("expected migration 0001 to create table %s", table)
 		}
 	}
+	if len(list) < 3 || list[2].Version != 3 {
+		t.Fatalf("expected migration 0003 for saga tables, got %+v", list)
+	}
+	for _, table := range []string{"sys_saga_instance", "sys_saga_step", "sys_saga_participant_step"} {
+		if !strings.Contains(list[2].SQL, "CREATE TABLE "+table) {
+			t.Fatalf("expected migration 0003 to create table %s", table)
+		}
+	}
 
 	if _, err := migrations.Apply(context.Background(), nil); !errors.Is(err, migrations.ErrNilDB) {
 		t.Fatalf("Apply(nil) expected ErrNilDB, got %v", err)

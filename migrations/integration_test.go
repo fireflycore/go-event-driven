@@ -16,6 +16,7 @@ import (
 	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
+	"github.com/fireflycore/go-event-driven/saga"
 )
 
 func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
@@ -122,6 +123,9 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		inbox.TableName,
 		quarantine.TableName,
 		quarantine.CommandTableName,
+		saga.InstanceTableName,
+		saga.StepTableName,
+		saga.ParticipantStepTableName,
 		migrations.SchemaMigrationsTable,
 	}
 	for _, tbl := range expectedTables {
@@ -145,6 +149,11 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		"idx_sys_event_quarantine_event_id",
 		"idx_sys_event_quarantine_resolved_cleanup",
 		"idx_sys_event_quarantine_cmd_qid",
+		"idx_sys_saga_instance_recovery",
+		"idx_sys_saga_instance_manual",
+		"idx_sys_saga_step_saga_order",
+		"idx_sys_saga_step_action_due",
+		"idx_sys_saga_participant_saga",
 	}
 	for _, idx := range expectedIndexes {
 		var exists bool
