@@ -4,13 +4,13 @@ Firefly 事件基础库。当前提供 M1 快照路径的核心包与 `go-micro`
 
 ## 安装
 
-首个发布版本为 `v0.0.1`，使用 Go 1.27.3 或更高版本：
+当前版本为 `v0.0.2`，首个版本为 `v0.0.1`。使用 Go 1.27.3 或更高版本：
 
 ```bash
-go get github.com/fireflycore/go-event-driven@v0.0.1
+go get github.com/fireflycore/go-event-driven@v0.0.2
 ```
 
-按需导入核心包；接入 `go-micro` 时，由组合根额外导入 `github.com/fireflycore/go-event-driven/adapter`。版本 `v0.0.1` 提供 SNAPSHOT + 本地数据库事务路径，其他消费语义按能力门控拒绝启用。
+按需导入核心包；接入 `go-micro` 时，由组合根额外导入 `github.com/fireflycore/go-event-driven/adapter`。版本 `v0.0.2` 提供 SNAPSHOT + 本地数据库事务路径，其他消费语义按能力门控拒绝启用。
 
 ## 基础库边界
 
@@ -23,6 +23,25 @@ go get github.com/fireflycore/go-event-driven@v0.0.1
 - NATS 运行发布端与消费端均强制双向 TLS、角色用户名/密码与各自 `CustomInboxPrefix`，仅通过 `STREAM.INFO` / `CONSUMER.INFO` 核验预建对象，绝不自动创建或修改 Stream/Consumer。
 - 隔离与失败预算采用独立短事务持久化：隔离记录未提交成功前绝不 `Term/ACK`；同键异摘要拒绝覆盖；`quarantine.Worker` 仅续跑经受控命令审批进入 `RETRYING` 的任务，绝不循环自动重放所有 `QUARANTINED` 消息。
 - 本库不读取 Consul 凭证；运行时参数由组合根注入。基础库和同步运行时保持单向依赖边界，不引入 Saga/TCC、CDC、Redis、Kafka 或完整控制面 UI。
+
+## 代码组织
+
+| 目录 | 职责 |
+| --- | --- |
+| `event/` | 信封、描述符、注册表、订阅能力门控与编码；领域事件归应用 |
+| `outbox/`、`inbox/` | 可靠发布与消费幂等的本地事务边界 |
+| `relay/`、`consumer/` | 后台调度、投递处理与恢复接入 |
+| `quarantine/` | 失败预算、查询、审批命令与租约恢复存储 |
+| `natsjs/` | 连接配置、预建绑定、传输投递与消费统计 |
+| `adapter/` | go-micro 身份桥接、Outbox 包装、Trace、Metrics、Runtime |
+| `migrations/` | 嵌入 SQL 与显式迁移核验 |
+| `internal/testutil/eventtest/` | 集成测试公用 PG/NATS 环境读取和连接；仅 `integration` 构建启用 |
+
+文件按处理职责分开：`consumer/runner.go` 负责装配和拉取循环，`process.go` 处理单条投递，`replay.go` 执行受控重放，`failure.go` 决定失败处置；配置与路由分别放在 `config.go`、`binding.go`。隔离存储入口为 `quarantine/store.go`，SQL 按 `intake.go`、`query.go`、`command.go`、`recovery.go` 组织，行解码收在 `record_codec.go`。
+
+`adapter` 内的可信身份、Outbox 包装、运行时、预检、指标采集分别有独立文件。应用组合根负责装配这些组件；业务事件契约、发布器和消费处理器放在服务自己的 `internal/event/`，事务与业务操作在 `biz` 编排、SQL 在 `data` 实现。
+
+`v0.0.2` 按职责拆分内部文件并统一远程集成测试支持，保留 `v0.0.1` 的全部公开 API、包路径和生产处理逻辑；升级无需修改调用代码或执行新的 SQL 迁移。
 
 ## 消费与恢复边界
 
@@ -69,178 +88,66 @@ command, err := qStore.RequestRedrive(ctx, quarantine.RedriveRequest{
   - M1 指标与日志 Hooks：`NewMetrics`、`NewPGInboxStatusCounter`（暴露 `outbox_pending_count`、`outbox_dead_count`、`consumer_lag`、`consumer_oldest_unacked_age`、`consumer_retention_headroom`、`inbox_unknown_count`、`quarantine_open_count` 及运行期计数器）、`NewRelayHooks`、`NewConsumerHooks`、`NewQuarantineWorkerHooks`。
   - 生命周期托管：`NewRuntime`、`WithPrecheck`（内置 `MigrationsPrecheck`、`PublisherBindingPrecheck`、`ConsumerBindingPrecheck`）、`WithWorker`、`WithCleanup`、`Start`、`Stop`、`Run`、`Status`（启动前门控未过绝不拉起 Worker；停机先停领取并在 `GracePeriod` 内等待在途提交/ACK 完成，再按 LIFO 逆序关闭连接）。
 
-## 端到端接线示意（SNAPSHOT + 持久化隔离）
+## 接入方式
+
+业务 UseCase 在现有本地事务内写业务事实并调用应用事件发布端口；发布器负责 JSON 编码，再调用 `outbox.Outbox.Append`。业务层无需组装 NATS 连接、Envelope 或 Worker。
 
 ```go
-// 1. 组合根：同一数据库的 tx.Manager 驱动业务 Repo、事务 Outbox 与事务 Inbox。
-txMgr, err := tx.NewManager(gormDB)
-if err != nil {
-	return err
-}
-wakeup := outbox.NewWakeupSignal()
-outboxStore, err := outbox.NewStore(
-	txMgr,
-	builder,
-	outbox.WithNotifier(wakeup),
-)
-if err != nil {
-	return err
-}
-
-// 2. 持久化失败预算与受控重驱存储（与 Inbox/业务表同库）。
-qStore, err := quarantine.NewPGStore(sqlDB)
-if err != nil {
-	return err
-}
-
-// 3. 发布端与消费端各自使用最小运行凭证建立独立 NATS 连接。
-pubCreds, err := natsjs.LoadCredentialsFile("/opt/firefly/infra/certs/nats/publisher.json")
-if err != nil {
-	return err
-}
-pubNC, pubJS, err := natsjs.Connect(natsjs.ClientConfig{
-	URL:         "tls://192.168.1.100:18511",
-	Credentials: pubCreds,
-	TLS: natsjs.TLSConfig{
-		CACertPath:     "/opt/firefly/infra/certs/nats/ca.pem",
-		ClientCertPath: "/opt/firefly/infra/certs/nats/publisher.pem",
-		ClientKeyPath:  "/opt/firefly/infra/certs/nats/publisher-key.pem",
-	},
+return transaction.InTx(ctx, func(txCtx context.Context) error {
+    state, err := repository.Replace(txCtx, command)
+    if err != nil {
+        return err
+    }
+    return publisher.Publish(txCtx, state)
 })
-if err != nil {
-	return err
-}
-defer pubNC.Close()
-
-publisher, err := natsjs.NewPublisher(
-	pubJS,
-	natsjs.DefaultPublisherConfig("FF_IT_M1_EVENTS", "evt.it_m1.firefly_it."),
-)
-if err != nil {
-	return err
-}
-if _, err := publisher.VerifyBinding(ctx); err != nil {
-	return err
-}
-
-consCreds, err := natsjs.LoadCredentialsFile("/opt/firefly/infra/certs/nats/consumer.json")
-if err != nil {
-	return err
-}
-consNC, consJS, err := natsjs.Connect(natsjs.ClientConfig{
-	URL:         "tls://192.168.1.100:18511",
-	Credentials: consCreds,
-	TLS: natsjs.TLSConfig{
-		CACertPath:     "/opt/firefly/infra/certs/nats/ca.pem",
-		ClientCertPath: "/opt/firefly/infra/certs/nats/consumer.pem",
-		ClientKeyPath:  "/opt/firefly/infra/certs/nats/consumer-key.pem",
-	},
-})
-if err != nil {
-	return err
-}
-defer consNC.Close()
-
-pullConsumer, err := natsjs.NewPullConsumer(
-	consJS,
-	natsjs.DefaultConsumerConfig("FF_IT_M1_EVENTS", "FF_IT_M1_SNAPSHOT", "it_m1"),
-)
-if err != nil {
-	return err
-}
-if _, err := pullConsumer.VerifyBinding(ctx); err != nil {
-	return err
-}
-
-// 4. 启动 Relay、带持久化失败预算的 SNAPSHOT Consumer 及受控隔离恢复 Worker。
-queue, err := outbox.NewPGQueue(sqlDB)
-if err != nil {
-	return err
-}
-relayWorker, err := relay.NewWorker(
-	queue,
-	publisher,
-	relay.DefaultConfig(),
-	relay.WithWakeup(wakeup.C()),
-)
-if err != nil {
-	return err
-}
-runner, err := consumer.NewRunner(
-	pullConsumer,
-	registry,
-	txMgr,
-	consumer.DefaultConfig(),
-	[]consumer.RouteBinding{
-		{
-			Subscription: event.SubscriptionDescriptor{
-				ConsumerScope: "authz.user_projection",
-				EventType:     "example.user.disabled.v1",
-				HandlerMode:   event.HandlerModeTransactional,
-				Capabilities: event.SubscriptionCapabilities{
-					MaxDeliver: -1,
-				},
-			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             applySnapshotProjection,
-		},
-	},
-	consumer.WithQuarantine(qStore, consumer.DefaultQuarantineConfig("authz.consumer")),
-)
-if err != nil {
-	return err
-}
-qWorker, err := quarantine.NewWorker(
-	qStore,
-	runner.ReplayQuarantined,
-	quarantine.DefaultWorkerConfig(),
-	quarantine.WithWorkerHooks(adapter.NewQuarantineWorkerHooks(serverLogger, metrics)),
-)
-if err != nil {
-	return err
-}
-
-// 5. 经 adapter.OutboxAdapter 与 adapter.Runtime 接入 go-micro 生命周期与可观测性。
-bridgedOutbox, err := adapter.NewOutboxAdapter(
-	outboxStore,
-	adapter.WithExpectedServiceAppID(appCfg.Id),
-)
-if err != nil {
-	return err
-}
-eventRuntime, err := adapter.NewRuntime(
-	adapter.RuntimeConfig{
-		GracePeriod:     15 * time.Second,
-		PrecheckTimeout: 10 * time.Second,
-		Logger:          serverLogger,
-	},
-	adapter.WithPrecheck("migrations", adapter.MigrationsPrecheck(sqlDB)),
-	adapter.WithPrecheck("nats_publisher", adapter.PublisherBindingPrecheck(publisher)),
-	adapter.WithPrecheck("nats_consumer", adapter.ConsumerBindingPrecheck(pullConsumer)),
-	adapter.WithWorker("relay", relayWorker),
-	adapter.WithWorker("consumer", runner),
-	adapter.WithWorker("quarantine", qWorker),
-	adapter.WithWorker("metrics", metrics),
-	adapter.WithCleanup("nats_publisher_conn", func(context.Context) error {
-		pubNC.Close()
-		return nil
-	}),
-	adapter.WithCleanup("nats_consumer_conn", func(context.Context) error {
-		consNC.Close()
-		return nil
-	}),
-	adapter.WithCleanup("metrics_reg", func(context.Context) error {
-		return metrics.Close()
-	}),
-)
-if err != nil {
-	return err
-}
-// 在 sidecar-agent Serve 中调用 eventRuntime.Start(ctx)，Shutdown 中调用 eventRuntime.Stop(ctx)。
-_ = bridgedOutbox
-_ = eventRuntime
 ```
+
+上面的 `repository`、`publisher` 是应用端口，`transaction`、仓储和 Outbox 共享同一个数据库的 `gormx/tx.Manager`。同步或事件模式在组合根选择，避免在每个业务操作中检查开关。
+
+组合根构造 Registry、Outbox、Relay、Consumer 和隔离恢复 Worker，再交给 Runtime。下面的 Worker、连接与 `metrics` 均已构造；构造失败时由组合根释放已获得的资源。
+
+```go
+eventRuntime, err := adapter.NewRuntime(
+    adapter.RuntimeConfig{
+        GracePeriod:     15 * time.Second,
+        PrecheckTimeout: 10 * time.Second,
+        Logger:          serverLogger,
+    },
+    adapter.WithPrecheck("migrations", adapter.MigrationsPrecheck(sqlDB)),
+    adapter.WithPrecheck("nats_publisher", adapter.PublisherBindingPrecheck(publisher)),
+    adapter.WithPrecheck("nats_consumer", adapter.ConsumerBindingPrecheck(pullConsumer)),
+    adapter.WithWorker("relay", relayWorker),
+    adapter.WithWorker("consumer", runner),
+    adapter.WithWorker("quarantine", quarantineWorker),
+    adapter.WithWorker("metrics", metrics),
+    adapter.WithCleanup("publisher_conn", func(context.Context) error {
+        publisherConn.Close()
+        return nil
+    }),
+    adapter.WithCleanup("consumer_conn", func(context.Context) error {
+        consumerConn.Close()
+        return nil
+    }),
+    adapter.WithCleanup("metrics", func(context.Context) error {
+        return metrics.Close()
+    }),
+)
+if err != nil {
+    return err
+}
+// 预检失败时也执行 Stop，释放已经构造的连接与指标。
+defer func() {
+    _ = eventRuntime.Stop(context.Background())
+}()
+// 在进程 Serve 的受监督任务中直接返回 Run 的结果。
+// 与其他监听并行启动时，ready 只在 Runtime 进入 RUNNING 后返回成功。
+// Shutdown 调用 Stop(ctx)，等待在途 Worker 并按逆序释放资源。
+return eventRuntime.Run(ctx)
+```
+
+消费 Handler 在 Runner 提供的 `txCtx` 中调用业务投影仓储；Inbox 完成标记、投影和重载意图应在该事务内提交。Handler 不自行 ACK，不在本地事务中执行外部副作用。跨进程通知任务只依赖持久化意图与发布端口。
+
+可编译、可执行的完整接线见 [adapter 集成测试](adapter/integration_test.go)；其中涵盖角色凭证、Trace Link、指标、迁移门控和运行时启停。[consumer 集成测试](consumer/integration_test.go)覆盖核心发布与消费链。业务分层遵循前述应用 `internal/event/`、`biz`、`data` 与组合根职责。
 
 ## 迁移与测试
 
@@ -272,4 +179,4 @@ export FIREFLY_IT_NATS_CERT_DIR=/opt/firefly/infra/certs/nats
 GOWORK=off go test -p 1 -race -tags=integration -count=1 -v ./migrations ./outbox ./relay ./natsjs ./consumer ./quarantine ./adapter
 ```
 
-缺少集成测试配置或证书文件时直接失败，不跳过冒充通过。数据库集成测试均在目标库创建本轮独占 schema 并在结束时仅清理本轮 schema，不修改共享 public 表；普通单元测试无需远端。开发机不启动基础设施，连接已有测试服务器，不安装 Docker 或 Testcontainers。
+各套件统一通过 `internal/testutil/eventtest/` 读取测试环境：支持 PG DSN 或地址/库名配置、证书目录或独立证书路径，以及 NATS 角色 JSON 或显式凭证。PG 密码以原值保留，通过 URL 编码传入；连接使用 verify-full mTLS，不使用环境派生的备用连接。缺少集成测试配置或证书文件时直接失败，不跳过冒充通过。数据库集成测试均在目标库创建本轮独占 schema 并在结束时仅清理本轮 schema，不修改共享 public 表；普通单元测试无需远端。开发机不启动基础设施，连接已有测试服务器，不安装 Docker 或 Testcontainers。
