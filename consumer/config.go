@@ -1,0 +1,82 @@
+package consumer
+
+import (
+	"fmt"
+	"time"
+)
+
+const (
+	defaultBatchSize         = 16
+	defaultFetchMaxWait      = 2 * time.Second
+	defaultRetryDelay        = 1 * time.Second
+	defaultProcessTimeout    = 25 * time.Second
+	defaultGracePeriod       = 10 * time.Second
+	defaultHeartbeatInterval = 5 * time.Second
+)
+
+// Config 配置消费运行器的拉取批次、等待超时、失败延迟重投及优雅退出时限。
+type Config struct {
+	BatchSize         int
+	FetchMaxWait      time.Duration
+	RetryDelay        time.Duration
+	ProcessTimeout    time.Duration
+	GracePeriod       time.Duration
+	HeartbeatInterval time.Duration
+}
+
+// DefaultConfig 返回 M1 默认消费运行器配置。
+func DefaultConfig() Config {
+	return Config{
+		BatchSize:         defaultBatchSize,
+		FetchMaxWait:      defaultFetchMaxWait,
+		RetryDelay:        defaultRetryDelay,
+		ProcessTimeout:    defaultProcessTimeout,
+		GracePeriod:       defaultGracePeriod,
+		HeartbeatInterval: defaultHeartbeatInterval,
+	}
+}
+
+func (c Config) withDefaults() Config {
+	if c.BatchSize == 0 {
+		c.BatchSize = defaultBatchSize
+	}
+	if c.FetchMaxWait == 0 {
+		c.FetchMaxWait = defaultFetchMaxWait
+	}
+	if c.RetryDelay == 0 {
+		c.RetryDelay = defaultRetryDelay
+	}
+	if c.ProcessTimeout == 0 {
+		c.ProcessTimeout = defaultProcessTimeout
+	}
+	if c.GracePeriod == 0 {
+		c.GracePeriod = defaultGracePeriod
+	}
+	if c.HeartbeatInterval == 0 {
+		c.HeartbeatInterval = defaultHeartbeatInterval
+	}
+	return c
+}
+
+// Validate 校验消费运行器配置。
+func (c Config) Validate() error {
+	if c.BatchSize <= 0 {
+		return fmt.Errorf("%w: batch_size must be > 0", ErrInvalidConfig)
+	}
+	if c.FetchMaxWait <= 0 {
+		return fmt.Errorf("%w: fetch_max_wait must be > 0", ErrInvalidConfig)
+	}
+	if c.RetryDelay <= 0 {
+		return fmt.Errorf("%w: retry_delay must be > 0", ErrInvalidConfig)
+	}
+	if c.ProcessTimeout <= 0 {
+		return fmt.Errorf("%w: process_timeout must be > 0", ErrInvalidConfig)
+	}
+	if c.GracePeriod <= 0 {
+		return fmt.Errorf("%w: grace_period must be > 0", ErrInvalidConfig)
+	}
+	if c.HeartbeatInterval <= 0 {
+		return fmt.Errorf("%w: heartbeat_interval must be > 0", ErrInvalidConfig)
+	}
+	return nil
+}

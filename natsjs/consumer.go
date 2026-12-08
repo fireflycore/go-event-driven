@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/consumer"
-	"github.com/fireflycore/go-event-driven/event"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -24,50 +22,6 @@ var (
 
 type consumerStreamClient interface {
 	Stream(ctx context.Context, stream string) (jetstream.Stream, error)
-}
-
-// ConsumerConfig 描述运行期受控绑定的既有 Pull Consumer 配置。
-type ConsumerConfig struct {
-	StreamName   string
-	ConsumerName string
-	EnvSlot      string
-}
-
-// DefaultConsumerConfig 返回 M1 推荐的受控 Pull Consumer 绑定配置（显式逐条 ACK + MaxDeliver=-1）。
-func DefaultConsumerConfig(streamName, consumerName, envSlot string) ConsumerConfig {
-	return ConsumerConfig{
-		StreamName:   streamName,
-		ConsumerName: consumerName,
-		EnvSlot:      envSlot,
-	}
-}
-
-// Validate 校验受控 Consumer 绑定配置。
-func (c ConsumerConfig) Validate() error {
-	if strings.TrimSpace(c.StreamName) == "" || strings.ContainsAny(c.StreamName, " \t\r\n.*>") {
-		return fmt.Errorf("%w: invalid stream_name %q", ErrInvalidConfig, c.StreamName)
-	}
-	if strings.TrimSpace(c.ConsumerName) == "" || strings.ContainsAny(c.ConsumerName, " \t\r\n.*>") {
-		return fmt.Errorf("%w: invalid consumer_name %q", ErrInvalidConfig, c.ConsumerName)
-	}
-	if err := event.ValidateRouteSlot("env_slot", c.EnvSlot); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidConfig, err)
-	}
-	return nil
-}
-
-// ConsumerStats 描述单条受控 Pull Consumer 的实时消费滞后、最老未确认年龄与留存余量快照。
-// 仅依赖已授权的 $JS.API.CONSUMER.INFO 与启动期绑定的 Stream MaxAge，不申请额外 Broker 权限。
-type ConsumerStats struct {
-	StreamName        string
-	ConsumerName      string
-	NumPending        uint64
-	NumAckPending     int
-	NumRedelivered    int
-	Lag               uint64
-	OldestUnackedAge  time.Duration
-	StreamMaxAge      time.Duration
-	RetentionHeadroom time.Duration
 }
 
 // PullConsumer 实现 consumer.Source，严格绑定预建 durable Pull Consumer，绝不自动创建或修改对象。
@@ -189,126 +143,6 @@ func (c *PullConsumer) DeliveryPolicy(ctx context.Context) (consumer.DeliveryPol
 	return c.deliveryPolicy, nil
 }
 
-// InspectStats 仅通过 $JS.API.CONSUMER.INFO 只读采集消费滞后、最老未确认年龄与 Stream 留存余量。
-func (c *PullConsumer) InspectStats(ctx context.Context) (ConsumerStats, error) {
-	if c == nil || c.client == nil {
-		return ConsumerStats{}, fmt.Errorf("%w: nil pull consumer", ErrInvalidConfig)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	c.mu.RLock()
-	cons := c.boundConsumer
-	maxAge := c.streamMaxAge
-	c.mu.RUnlock()
-
-	if cons == nil {
-		if _, err := c.VerifyBinding(ctx); err != nil {
-			return ConsumerStats{}, err
-		}
-		c.mu.RLock()
-		cons = c.boundConsumer
-		maxAge = c.streamMaxAge
-		c.mu.RUnlock()
-	}
-
-	info, err := cons.Info(ctx)
-	if err != nil {
-		return ConsumerStats{}, classifyConsumerError(err)
-	}
-
-	serverNow := info.TimeStamp.UTC()
-	if serverNow.IsZero() {
-		serverNow = time.Now().UTC()
-	}
-
-	ackPending := max(0, info.NumAckPending)
-	lag := info.NumPending + uint64(ackPending)
-	oldestAge := c.computeOldestUnackedAge(info, serverNow)
-
-	var headroom time.Duration
-	if maxAge > 0 {
-		headroom = maxAge - oldestAge
-		if headroom < 0 {
-			headroom = 0
-		}
-	}
-
-	return ConsumerStats{
-		StreamName:        c.cfg.StreamName,
-		ConsumerName:      c.cfg.ConsumerName,
-		NumPending:        info.NumPending,
-		NumAckPending:     ackPending,
-		NumRedelivered:    max(0, info.NumRedelivered),
-		Lag:               lag,
-		OldestUnackedAge:  oldestAge,
-		StreamMaxAge:      maxAge,
-		RetentionHeadroom: headroom,
-	}, nil
-}
-
-func (c *PullConsumer) trackUnacked(seq uint64, ts time.Time) {
-	if seq == 0 || ts.IsZero() {
-		return
-	}
-	c.mu.Lock()
-	if c.unackedTimes == nil {
-		c.unackedTimes = make(map[uint64]time.Time)
-	}
-	c.unackedTimes[seq] = ts.UTC()
-	c.mu.Unlock()
-}
-
-func (c *PullConsumer) untrackUnacked(seq uint64) {
-	if seq == 0 {
-		return
-	}
-	c.mu.Lock()
-	delete(c.unackedTimes, seq)
-	c.mu.Unlock()
-}
-
-func (c *PullConsumer) computeOldestUnackedAge(info *jetstream.ConsumerInfo, serverNow time.Time) time.Duration {
-	if info == nil {
-		return 0
-	}
-
-	c.mu.Lock()
-	for seq := range c.unackedTimes {
-		if seq <= info.AckFloor.Stream {
-			delete(c.unackedTimes, seq)
-		}
-	}
-	var oldestLocal time.Time
-	for _, ts := range c.unackedTimes {
-		if oldestLocal.IsZero() || ts.Before(oldestLocal) {
-			oldestLocal = ts
-		}
-	}
-	c.mu.Unlock()
-
-	if info.NumAckPending <= 0 && info.NumPending == 0 {
-		return 0
-	}
-
-	var age time.Duration
-	if !oldestLocal.IsZero() && serverNow.After(oldestLocal) {
-		age = serverNow.Sub(oldestLocal)
-	}
-	if age == 0 {
-		if info.AckFloor.Last != nil && !info.AckFloor.Last.IsZero() && serverNow.After(info.AckFloor.Last.UTC()) {
-			age = serverNow.Sub(info.AckFloor.Last.UTC())
-		} else if info.Delivered.Last != nil && !info.Delivered.Last.IsZero() && serverNow.After(info.Delivered.Last.UTC()) {
-			age = serverNow.Sub(info.Delivered.Last.UTC())
-		}
-	}
-	if age < 0 {
-		return 0
-	}
-	return age
-}
-
 // Fetch 经 $JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer> 拉取一批消息。
 // 若尚未调用 VerifyBinding，将先执行只读绑定核验。
 func (c *PullConsumer) Fetch(ctx context.Context, batchSize int, maxWait time.Duration) ([]consumer.Delivery, error) {
@@ -388,67 +222,6 @@ func (c *PullConsumer) Fetch(ctx context.Context, batchSize int, maxWait time.Du
 		return deliveries, classifyConsumerError(err)
 	}
 	return deliveries, nil
-}
-
-type natsDelivery struct {
-	msg           jetstream.Msg
-	envSlot       string
-	streamName    string
-	streamCreated int64
-	streamSeq     uint64
-	onDone        func(uint64)
-}
-
-func (d *natsDelivery) Subject() string {
-	return d.msg.Subject()
-}
-
-func (d *natsDelivery) Data() []byte {
-	return d.msg.Data()
-}
-
-func (d *natsDelivery) OriginRef() string {
-	meta, err := d.msg.Metadata()
-	if err != nil || meta == nil {
-		return fmt.Sprintf("%s:%s:%d:0", d.envSlot, d.streamName, d.streamCreated)
-	}
-	return fmt.Sprintf("%s:%s:%d:%d", d.envSlot, d.streamName, d.streamCreated, meta.Sequence.Stream)
-}
-
-func (d *natsDelivery) DeliveryCount() uint64 {
-	meta, err := d.msg.Metadata()
-	if err != nil || meta == nil {
-		return 0
-	}
-	return meta.NumDelivered
-}
-
-func (d *natsDelivery) Ack(ctx context.Context) error {
-	if err := d.msg.DoubleAck(ctx); err != nil {
-		return err
-	}
-	if d.onDone != nil {
-		d.onDone(d.streamSeq)
-	}
-	return nil
-}
-
-func (d *natsDelivery) NakWithDelay(_ context.Context, delay time.Duration) error {
-	return d.msg.NakWithDelay(delay)
-}
-
-func (d *natsDelivery) Term(_ context.Context) error {
-	if err := d.msg.Term(); err != nil {
-		return err
-	}
-	if d.onDone != nil {
-		d.onDone(d.streamSeq)
-	}
-	return nil
-}
-
-func (d *natsDelivery) InProgress(_ context.Context) error {
-	return d.msg.InProgress()
 }
 
 func classifyConsumerError(err error) error {
