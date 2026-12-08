@@ -1,0 +1,145 @@
+package adapter
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/inbox"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// TracerName 为 go-event-driven/adapter 的标准 OTel Instrumentation Scope 名称。
+const TracerName = "github.com/fireflycore/go-event-driven/adapter"
+
+// SpanContextFromEnvelope 将 Envelope 中持久化的 W3C TraceID 与 SpanID 解析为远端 SpanContext。
+// 缺失或非法十六进制值返回 (zero, false)，不会报错中断事件消费。
+func SpanContextFromEnvelope(env *event.Envelope) (trace.SpanContext, bool) {
+	if env == nil {
+		return trace.SpanContext{}, false
+	}
+	tid, err := trace.TraceIDFromHex(strings.TrimSpace(env.TraceID))
+	if err != nil || !tid.IsValid() {
+		return trace.SpanContext{}, false
+	}
+	sid, err := trace.SpanIDFromHex(strings.TrimSpace(env.SpanID))
+	if err != nil || !sid.IsValid() {
+		return trace.SpanContext{}, false
+	}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    tid,
+		SpanID:     sid,
+		TraceFlags: trace.FlagsSampled,
+		Remote:     true,
+	})
+	return sc, sc.IsValid()
+}
+
+// SpanLinkFromEnvelope 构造指向生产者 Span 的异步 Span Link，用于消费端建立非父子解耦关联。
+func SpanLinkFromEnvelope(env *event.Envelope) (trace.Link, bool) {
+	sc, ok := SpanContextFromEnvelope(env)
+	if !ok {
+		return trace.Link{}, false
+	}
+	return trace.Link{
+		SpanContext: sc,
+		Attributes: []attribute.KeyValue{
+			attribute.String("messaging.link.type", "producer_event"),
+			attribute.String("messaging.message.id", env.EventID),
+		},
+	}, true
+}
+
+type traceConfig struct {
+	tracer trace.Tracer
+}
+
+// TraceOption 配置消费端异步 Trace Link 包装器的可选参数。
+type TraceOption func(*traceConfig)
+
+// WithConsumerTracer 注入自定义 OTel Tracer；未设置时使用全局 TracerProvider。
+func WithConsumerTracer(tracer trace.Tracer) TraceOption {
+	return func(c *traceConfig) {
+		c.tracer = tracer
+	}
+}
+
+// WrapTransactionalHandler 为事务型消费处理器包装异步 Consumer Span 与生产者 Span Link。
+// 包装器通过 trace.WithNewRoot() 开启独立消费根 Span 并经 Link 关联原 TraceID/SpanID，
+// 同时完整透传 txCtx 中的 gormx/tx 活跃事务句柄；绝不向 Span 写入业务载荷或敏感凭证。
+func WrapTransactionalHandler(
+	consumerScope string,
+	handler inbox.TransactionalHandler,
+	opts ...TraceOption,
+) (inbox.TransactionalHandler, error) {
+	scope := strings.TrimSpace(consumerScope)
+	if scope == "" || strings.ContainsAny(scope, " \t\r\n") {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidConsumerScope, consumerScope)
+	}
+	if handler == nil {
+		return nil, ErrNilHandler
+	}
+	cfg := traceConfig{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	return func(txCtx context.Context, env *event.Envelope) error {
+		tracer := cfg.tracer
+		if tracer == nil {
+			tracer = otel.Tracer(TracerName)
+		}
+
+		attrs := []attribute.KeyValue{
+			attribute.String("messaging.system", "nats_jetstream"),
+			attribute.String("messaging.operation.name", "process"),
+			attribute.String("event.consumer_scope", scope),
+		}
+		spanName := "event.consume"
+		var startOpts []trace.SpanStartOption
+		startOpts = append(
+			startOpts,
+			trace.WithSpanKind(trace.SpanKindConsumer),
+			trace.WithNewRoot(),
+		)
+
+		if env != nil {
+			spanName = "event.consume " + env.EventType
+			attrs = append(
+				attrs,
+				attribute.String("messaging.message.id", env.EventID),
+				attribute.String("event.type", env.EventType),
+				attribute.String("event.source_app_id", env.SourceAppID),
+				attribute.String("event.aggregate_type", env.AggregateType),
+				attribute.String("event.aggregate_version", strconv.FormatUint(env.AggregateVersion, 10)),
+			)
+			if env.TenantID != "" {
+				attrs = append(attrs, attribute.String("event.tenant_id", env.TenantID))
+			}
+			if env.InvokeAppID != "" {
+				attrs = append(attrs, attribute.String("event.invoke_app_id", env.InvokeAppID))
+			}
+			if link, ok := SpanLinkFromEnvelope(env); ok {
+				startOpts = append(startOpts, trace.WithLinks(link))
+			}
+		}
+
+		startOpts = append(startOpts, trace.WithAttributes(attrs...))
+		spanCtx, span := tracer.Start(txCtx, spanName, startOpts...)
+		defer span.End()
+
+		if err := handler(spanCtx, env); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return err
+		}
+		return nil
+	}, nil
+}
