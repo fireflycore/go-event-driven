@@ -15,6 +15,10 @@ const (
 	SemanticsDelta ConsumptionSemantics = "DELTA"
 	// SemanticsInvalidation 表示失效通知；仅在绑定满足水位与版本 CAS 的业务快照端口后允许订阅。
 	SemanticsInvalidation ConsumptionSemantics = "INVALIDATION"
+	// SemanticsCommand 表示事务/流程步骤执行、补偿或查证意图消息；消费端须绑定持久化步骤仲裁，不套用 SNAPSHOT 旧版本跳过规则。
+	SemanticsCommand ConsumptionSemantics = "COMMAND"
+	// SemanticsReply 表示事务/流程步骤执行、补偿或查证结果回传消息；消费端须绑定持久化编排器核验并推进状态机，不套用 SNAPSHOT 旧版本跳过规则。
+	SemanticsReply ConsumptionSemantics = "REPLY"
 )
 
 // ScopePolicy 限制某类事件允许使用的事实作用域。
@@ -68,11 +72,13 @@ type EventDescriptor struct {
 }
 
 // RequiresOrder 返回该事件是否带有顺序/版本语义。
-// SNAPSHOT、DELTA 与 INVALIDATION 均依赖单调聚合版本，aggregate_version 不得为 0。
+// SNAPSHOT、DELTA 与 INVALIDATION 依赖聚合状态单调版本；COMMAND 与 REPLY 亦要求正数尝试/状态序号（>= 1）以保持信封兼容。
 func (d EventDescriptor) RequiresOrder() bool {
 	return d.Semantics == SemanticsSnapshot ||
 		d.Semantics == SemanticsDelta ||
-		d.Semantics == SemanticsInvalidation
+		d.Semantics == SemanticsInvalidation ||
+		d.Semantics == SemanticsCommand ||
+		d.Semantics == SemanticsReply
 }
 
 // Validate 校验 EventDescriptor 自身的完整性与路由一致性。
@@ -93,7 +99,7 @@ func (d EventDescriptor) Validate() error {
 		return fmt.Errorf("%w: schema_digest must not contain whitespace", ErrInvalidDescriptor)
 	}
 	switch d.Semantics {
-	case SemanticsSnapshot, SemanticsDelta, SemanticsInvalidation:
+	case SemanticsSnapshot, SemanticsDelta, SemanticsInvalidation, SemanticsCommand, SemanticsReply:
 	default:
 		return fmt.Errorf("%w: unsupported semantics %q", ErrInvalidDescriptor, d.Semantics)
 	}

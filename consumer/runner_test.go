@@ -241,6 +241,73 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 	if !errors.Is(err, event.ErrMissingCapability) {
 		t.Fatalf("expected ErrMissingCapability for finite MaxDeliver, got %v", err)
 	}
+
+	// 5. COMMAND / REPLY 具备对应 Saga 能力后允许在 Runner 装配；缺少能力则拒绝。
+	for _, desc := range []event.EventDescriptor{
+		{
+			EventType:     "demo.saga.step_cmd.v1",
+			MajorVersion:  1,
+			Domain:        "saga",
+			EventName:     "step_cmd",
+			Semantics:     event.SemanticsCommand,
+			ScopePolicy:   event.ScopePolicyTenantOnly,
+			AggregateType: "saga_step",
+		},
+		{
+			EventType:     "demo.saga.step_reply.v1",
+			MajorVersion:  1,
+			Domain:        "saga",
+			EventName:     "step_reply",
+			Semantics:     event.SemanticsReply,
+			ScopePolicy:   event.ScopePolicyTenantOnly,
+			AggregateType: "saga_step",
+		},
+	} {
+		if err := reg.Register(desc); err != nil {
+			t.Fatalf("register %s: %v", desc.EventType, err)
+		}
+	}
+	if _, err := consumer.NewRunner(src, reg, mgr, consumer.DefaultConfig(), []consumer.RouteBinding{
+		{
+			Subscription: event.SubscriptionDescriptor{
+				ConsumerScope: "demo.participant",
+				EventType:     "demo.saga.step_cmd.v1",
+				HandlerMode:   event.HandlerModeTransactional,
+				Capabilities:  event.SubscriptionCapabilities{MaxDeliver: -1},
+			},
+			AllowedEnv:          "it_m1",
+			AllowedSourceAppIDs: []string{"firefly_it"},
+			Handler:             noopHandler,
+		},
+	}); !errors.Is(err, event.ErrMissingCapability) {
+		t.Fatalf("expected ErrMissingCapability for COMMAND without arbitration, got %v", err)
+	}
+	if _, err := consumer.NewRunner(src, reg, mgr, consumer.DefaultConfig(), []consumer.RouteBinding{
+		{
+			Subscription: event.SubscriptionDescriptor{
+				ConsumerScope: "demo.participant",
+				EventType:     "demo.saga.step_cmd.v1",
+				HandlerMode:   event.HandlerModeTransactional,
+				Capabilities:  event.SubscriptionCapabilities{HasSagaArbitration: true, MaxDeliver: -1},
+			},
+			AllowedEnv:          "it_m1",
+			AllowedSourceAppIDs: []string{"firefly_it"},
+			Handler:             noopHandler,
+		},
+		{
+			Subscription: event.SubscriptionDescriptor{
+				ConsumerScope: "demo.orchestrator",
+				EventType:     "demo.saga.step_reply.v1",
+				HandlerMode:   event.HandlerModeTransactional,
+				Capabilities:  event.SubscriptionCapabilities{HasSagaOrchestrator: true, MaxDeliver: -1},
+			},
+			AllowedEnv:          "it_m1",
+			AllowedSourceAppIDs: []string{"firefly_it"},
+			Handler:             noopHandler,
+		},
+	}); err != nil {
+		t.Fatalf("expected COMMAND+REPLY with capabilities accepted, got %v", err)
+	}
 }
 
 func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {

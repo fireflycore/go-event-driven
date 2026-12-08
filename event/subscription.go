@@ -19,6 +19,10 @@ type SubscriptionCapabilities struct {
 	HasEffectRecoveryPolicy   bool
 	HasEffectRecoveryExecutor bool
 
+	// M2 Saga 事务消息必需能力：COMMAND 须绑定参与方持久化步骤仲裁；REPLY 须绑定编排器核验与持久化状态机。
+	HasSagaArbitration  bool
+	HasSagaOrchestrator bool
+
 	// MaxDeliver 表示 Consumer 投递次数配置：-1（或 0 视为默认 -1）表示由 SDK 持久预算隔离；
 	// 若配置有限正整数（> 0），必须同时满足 HasPersistentMaxDeliverAdvisory 与 HasOriginalMessageRecovery（R11）。
 	MaxDeliver                      int
@@ -66,6 +70,16 @@ func (r *Registry) ValidateSubscription(sub SubscriptionDescriptor) (EventDescri
 	case SemanticsInvalidation:
 		if !sub.Capabilities.HasWatermarkedSnapshotPort {
 			return EventDescriptor{}, fmt.Errorf("%w: INVALIDATION subscription for %q requires watermarked snapshot port with version CAS",
+				ErrMissingCapability, desc.EventType)
+		}
+	case SemanticsCommand:
+		if sub.HandlerMode != HandlerModeTransactional || !sub.Capabilities.HasSagaArbitration {
+			return EventDescriptor{}, fmt.Errorf("%w: COMMAND subscription for %q requires transactional handler with persistent saga step arbitration",
+				ErrMissingCapability, desc.EventType)
+		}
+	case SemanticsReply:
+		if sub.HandlerMode != HandlerModeTransactional || !sub.Capabilities.HasSagaOrchestrator {
+			return EventDescriptor{}, fmt.Errorf("%w: REPLY subscription for %q requires transactional handler with persistent saga orchestrator",
 				ErrMissingCapability, desc.EventType)
 		}
 	default:

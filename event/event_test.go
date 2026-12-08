@@ -592,3 +592,69 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		t.Fatalf("expected ErrScopeRequired when global scope forbidden, got %v", err)
 	}
 }
+
+func TestSagaCommandAndReplySemanticsGates(t *testing.T) {
+	reg := event.NewRegistry()
+	cmdDesc := event.EventDescriptor{
+		EventType:     "demo.saga.step_cmd.v1",
+		MajorVersion:  1,
+		Domain:        "saga",
+		EventName:     "step_cmd",
+		Semantics:     event.SemanticsCommand,
+		ScopePolicy:   event.ScopePolicyTenantOnly,
+		AggregateType: "saga_step",
+	}
+	replyDesc := event.EventDescriptor{
+		EventType:     "demo.saga.step_reply.v1",
+		MajorVersion:  1,
+		Domain:        "saga",
+		EventName:     "step_reply",
+		Semantics:     event.SemanticsReply,
+		ScopePolicy:   event.ScopePolicyTenantOnly,
+		AggregateType: "saga_step",
+	}
+	if err := reg.Register(cmdDesc); err != nil {
+		t.Fatalf("register command descriptor: %v", err)
+	}
+	if err := reg.Register(replyDesc); err != nil {
+		t.Fatalf("register reply descriptor: %v", err)
+	}
+
+	// COMMAND 缺少 HasSagaArbitration 必须拒绝。
+	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
+		ConsumerScope: "demo.participant",
+		EventType:     cmdDesc.EventType,
+		HandlerMode:   event.HandlerModeTransactional,
+		Capabilities:  event.SubscriptionCapabilities{MaxDeliver: -1},
+	}); !errors.Is(err, event.ErrMissingCapability) {
+		t.Fatalf("expected ErrMissingCapability for COMMAND without HasSagaArbitration, got %v", err)
+	}
+
+	// REPLY 缺少 HasSagaOrchestrator 必须拒绝。
+	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
+		ConsumerScope: "demo.orchestrator",
+		EventType:     replyDesc.EventType,
+		HandlerMode:   event.HandlerModeTransactional,
+		Capabilities:  event.SubscriptionCapabilities{MaxDeliver: -1},
+	}); !errors.Is(err, event.ErrMissingCapability) {
+		t.Fatalf("expected ErrMissingCapability for REPLY without HasSagaOrchestrator, got %v", err)
+	}
+
+	// 具备对应能力后放行。
+	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
+		ConsumerScope: "demo.participant",
+		EventType:     cmdDesc.EventType,
+		HandlerMode:   event.HandlerModeTransactional,
+		Capabilities:  event.SubscriptionCapabilities{HasSagaArbitration: true, MaxDeliver: -1},
+	}); err != nil {
+		t.Fatalf("expected COMMAND with HasSagaArbitration accepted, got %v", err)
+	}
+	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
+		ConsumerScope: "demo.orchestrator",
+		EventType:     replyDesc.EventType,
+		HandlerMode:   event.HandlerModeTransactional,
+		Capabilities:  event.SubscriptionCapabilities{HasSagaOrchestrator: true, MaxDeliver: -1},
+	}); err != nil {
+		t.Fatalf("expected REPLY with HasSagaOrchestrator accepted, got %v", err)
+	}
+}

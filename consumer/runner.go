@@ -77,8 +77,10 @@ func NewRunner(
 		if err != nil {
 			return nil, err
 		}
-		// 严格区分能力声明与实际装配的执行器：当前 Runner 仅启用 SNAPSHOT + TRANSACTIONAL。
-		if desc.Semantics != event.SemanticsSnapshot {
+		// 严格区分能力声明与实际装配的执行器：当前 Runner 支持 SNAPSHOT、COMMAND（带 Saga 仲裁）与 REPLY（带 Saga 编排器）+ TRANSACTIONAL。
+		switch desc.Semantics {
+		case event.SemanticsSnapshot, event.SemanticsCommand, event.SemanticsReply:
+		default:
 			return nil, fmt.Errorf("%w: semantics %q is not yet wired with a recovery executor in this runner",
 				ErrHandlerModeNotEnabled, desc.Semantics)
 		}
