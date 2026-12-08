@@ -58,6 +58,15 @@ func (m *Metrics) CollectOnce(ctx context.Context) (MetricsSnapshot, error) {
 		}
 	}
 
+	if m.cfg.SagaManualRequired != nil {
+		manualCount, err := m.cfg.SagaManualRequired.CountManualRequired(collectCtx)
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("saga metrics: %w", err))
+		} else {
+			next.SagaManualRequired = manualCount
+		}
+	}
+
 	for name, inspector := range m.cfg.Consumers {
 		st, err := inspector.InspectStats(collectCtx)
 		if err != nil {

@@ -114,6 +114,13 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 	if err != nil {
 		return nil, fmt.Errorf("adapter: register quarantine_open_count: %w", err)
 	}
+	sagaManualGauge, err := meter.Int64ObservableGauge(
+		"saga_manual_required_count",
+		metric.WithDescription("Number of sys_saga_instance records in MANUAL_REQUIRED status awaiting intervention"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("adapter: register saga_manual_required_count: %w", err)
+	}
 
 	reg, err := meter.RegisterCallback(
 		func(_ context.Context, o metric.Observer) error {
@@ -122,6 +129,7 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 			o.ObserveInt64(outboxDeadGauge, snap.OutboxDead)
 			o.ObserveInt64(inboxUnknownGauge, snap.InboxUnknown)
 			o.ObserveInt64(quarantineOpenGauge, snap.Quarantine)
+			o.ObserveInt64(sagaManualGauge, snap.SagaManualRequired)
 			for name, st := range snap.Consumers {
 				attrs := metric.WithAttributes(
 					attribute.String("consumer", name),
@@ -143,6 +151,7 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 		consumerHeadroomGauge,
 		inboxUnknownGauge,
 		quarantineOpenGauge,
+		sagaManualGauge,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("adapter: register observable gauge callback: %w", err)

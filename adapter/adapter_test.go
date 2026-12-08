@@ -326,6 +326,14 @@ func (f fakeQuarantineCounter) CountOpen(context.Context) (int64, error) {
 	return f.open, nil
 }
 
+type fakeSagaManualCounter struct {
+	count int64
+}
+
+func (f fakeSagaManualCounter) CountManualRequired(context.Context) (int64, error) {
+	return f.count, nil
+}
+
 type fakeConsumerInspector struct {
 	stats natsjs.ConsumerStats
 }
@@ -362,6 +370,9 @@ func TestMetricsAndHooks(t *testing.T) {
 		Quarantine: fakeQuarantineCounter{
 			open: 4,
 		},
+		SagaManualRequired: fakeSagaManualCounter{
+			count: 2,
+		},
 		Consumers: map[string]ConsumerStatsInspector{
 			"snapshot": fakeConsumerInspector{
 				stats: natsjs.ConsumerStats{
@@ -386,7 +397,7 @@ func TestMetricsAndHooks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectOnce failed: %v", err)
 	}
-	if snap.OutboxPending != 5 || snap.OutboxSending != 2 || snap.OutboxDead != 1 || snap.InboxUnknown != 3 || snap.Quarantine != 4 {
+	if snap.OutboxPending != 5 || snap.OutboxSending != 2 || snap.OutboxDead != 1 || snap.InboxUnknown != 3 || snap.Quarantine != 4 || snap.SagaManualRequired != 2 {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
 
@@ -463,6 +474,9 @@ func TestMetricsAndHooks(t *testing.T) {
 	}
 	if intGauges["quarantine_open_count"] != 4 {
 		t.Fatalf("expected quarantine_open_count=4, got %d", intGauges["quarantine_open_count"])
+	}
+	if intGauges["saga_manual_required_count"] != 2 {
+		t.Fatalf("expected saga_manual_required_count=2, got %d", intGauges["saga_manual_required_count"])
 	}
 	if intSums["event_relay_published_total"] != 1 || intSums["event_consumer_processed_total"] != 1 || intSums["event_quarantine_resolved_total"] != 1 {
 		t.Fatalf("unexpected counter sums: %+v", intSums)

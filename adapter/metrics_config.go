@@ -9,6 +9,7 @@ import (
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
+	"github.com/fireflycore/go-event-driven/saga"
 	"github.com/fireflycore/go-micro/logger"
 	"go.opentelemetry.io/otel/metric"
 )
@@ -38,33 +39,41 @@ type ConsumerStatsInspector interface {
 	InspectStats(ctx context.Context) (natsjs.ConsumerStats, error)
 }
 
-var (
-	_ OutboxStatusCounter    = (*outbox.PGQueue)(nil)
-	_ QuarantineOpenCounter  = (*quarantine.PGStore)(nil)
-	_ ConsumerStatsInspector = (*natsjs.PullConsumer)(nil)
-)
-
-// MetricsSnapshot 表示最近一次后台采样得到的 M1 核心指标快照。
-type MetricsSnapshot struct {
-	CollectedAt   time.Time                       `json:"collected_at"`
-	OutboxPending int64                           `json:"outbox_pending_count"`
-	OutboxSending int64                           `json:"outbox_sending_count"`
-	OutboxDead    int64                           `json:"outbox_dead_count"`
-	InboxUnknown  int64                           `json:"inbox_unknown_count"`
-	Quarantine    int64                           `json:"quarantine_open_count"`
-	Consumers     map[string]natsjs.ConsumerStats `json:"consumers,omitempty"`
+// SagaManualRequiredCounter 抽象只读 Saga 待人工处理实例数统计能力（*saga.Orchestrator 直接实现）。
+type SagaManualRequiredCounter interface {
+	CountManualRequired(ctx context.Context) (int64, error)
 }
 
-// MetricsConfig 配置 OTel M1 核心指标注册与周期采样参数。
+var (
+	_ OutboxStatusCounter       = (*outbox.PGQueue)(nil)
+	_ QuarantineOpenCounter     = (*quarantine.PGStore)(nil)
+	_ ConsumerStatsInspector    = (*natsjs.PullConsumer)(nil)
+	_ SagaManualRequiredCounter = (*saga.Orchestrator)(nil)
+)
+
+// MetricsSnapshot 表示最近一次后台采样得到的核心观测指标快照。
+type MetricsSnapshot struct {
+	CollectedAt        time.Time                       `json:"collected_at"`
+	OutboxPending      int64                           `json:"outbox_pending_count"`
+	OutboxSending      int64                           `json:"outbox_sending_count"`
+	OutboxDead         int64                           `json:"outbox_dead_count"`
+	InboxUnknown       int64                           `json:"inbox_unknown_count"`
+	Quarantine         int64                           `json:"quarantine_open_count"`
+	SagaManualRequired int64                           `json:"saga_manual_required_count"`
+	Consumers          map[string]natsjs.ConsumerStats `json:"consumers,omitempty"`
+}
+
+// MetricsConfig 配置 OTel 核心指标注册与周期采样参数。
 type MetricsConfig struct {
-	Meter           metric.Meter
-	CollectInterval time.Duration
-	CollectTimeout  time.Duration
-	Logger          *logger.ServerLogger
-	OutboxCounter   OutboxStatusCounter
-	InboxCounter    InboxStatusCounter
-	Quarantine      QuarantineOpenCounter
-	Consumers       map[string]ConsumerStatsInspector
+	Meter              metric.Meter
+	CollectInterval    time.Duration
+	CollectTimeout     time.Duration
+	Logger             *logger.ServerLogger
+	OutboxCounter      OutboxStatusCounter
+	InboxCounter       InboxStatusCounter
+	Quarantine         QuarantineOpenCounter
+	SagaManualRequired SagaManualRequiredCounter
+	Consumers          map[string]ConsumerStatsInspector
 }
 
 func (c MetricsConfig) withDefaults() MetricsConfig {
