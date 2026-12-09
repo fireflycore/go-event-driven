@@ -55,6 +55,15 @@ var (
 	// ErrLeaseLost 表示当前恢复执行者的 claim_token 租约已失效，禁止覆盖新状态。
 	ErrLeaseLost = errors.New("saga: claim_token lease lost")
 
+	// ErrMissingRPCBinding 表示 RPC 远端步骤缺少已注册的逻辑 RPCInvoker 绑定。
+	ErrMissingRPCBinding = errors.New("saga: missing RPC invoker binding for step")
+
+	// ErrWorkflowTransportMismatch 表示在途持久化步骤的传输类型、绑定或参与方声明与当前注册流程版本不一致，禁止同版本热切换传输。
+	ErrWorkflowTransportMismatch = errors.New("saga: persisted step transport or binding conflicts with registered workflow version")
+
+	// ErrUntrustedCaller 表示 RPC 参与方收到未经传输认证或与命令声明/白名单不匹配的调用方请求。
+	ErrUntrustedCaller = errors.New("saga: untrusted or mismatched RPC caller")
+
 	// ErrTCCNotSupported 显式声明当前版本尚未实现 TCC 预留模型。
 	ErrTCCNotSupported = errors.New("saga: TCC mode is not yet supported")
 )

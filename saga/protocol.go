@@ -177,8 +177,23 @@ func toRawJSON(raw []byte) json.RawMessage {
 	return json.RawMessage(encoded)
 }
 
-// ValidateCommandMessage 校验步骤命令消息协议完整性。
+// ValidateCommandMessage 校验消息传输步骤命令的协议完整性（要求显式 ReplyEventType）。
 func ValidateCommandMessage(m CommandMessage) error {
+	if err := validateCommandCore(m); err != nil {
+		return err
+	}
+	if strings.TrimSpace(m.ReplyEventType) == "" {
+		return fmt.Errorf("%w: reply_event_type is required", ErrInvalidProtocol)
+	}
+	return nil
+}
+
+// ValidateRPCCommand 校验 RPC 传输步骤命令的协议完整性与摘要一致性，不要求 ReplyEventType。
+func ValidateRPCCommand(m CommandMessage) error {
+	return validateCommandCore(m)
+}
+
+func validateCommandCore(m CommandMessage) error {
 	if m.ProtocolVersion != ProtocolVersionV1 {
 		return fmt.Errorf("%w: unsupported command protocol_version %d", ErrInvalidProtocol, m.ProtocolVersion)
 	}
@@ -227,9 +242,6 @@ func ValidateCommandMessage(m CommandMessage) error {
 	expectedDigest := ComputeStepDigest(m.WorkflowName, m.WorkflowVersion, m.StepID, m.Scope(), m.Payload)
 	if m.RequestDigest != expectedDigest {
 		return fmt.Errorf("%w: %w: payload does not match request_digest", ErrInvalidProtocol, ErrRequestDigestMismatch)
-	}
-	if strings.TrimSpace(m.ReplyEventType) == "" {
-		return fmt.Errorf("%w: reply_event_type is required", ErrInvalidProtocol)
 	}
 	return nil
 }
