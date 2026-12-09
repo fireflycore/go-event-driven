@@ -276,3 +276,106 @@ func TestFailureClassificationHelpers(t *testing.T) {
 		t.Fatalf("expected ErrInvalidConfig for negative lease, got %v", err)
 	}
 }
+
+func TestRPCWorkflowValidationAndConstructorCompatibility(t *testing.T) {
+	// 1. 合法 RPC 步骤无需 CommandEventType / ReplyEventType。
+	rpcWF := saga.Workflow{
+		Name:    "demo.rpc.parallel",
+		Version: 1,
+		Steps: []saga.StepSpec{
+			{Name: "A", Kind: saga.StepKindLocal, LocalExecute: noopLocalExec, LocalCompensate: noopLocalComp},
+			{Name: "B", DependsOn: []string{"A"}, Participant: "svc_b", ExpectedSourceAppID: "svc_b_app", Transport: saga.TransportRPC, RPCBinding: "svc_b.v1"},
+			{Name: "C", DependsOn: []string{"A"}, Participant: "svc_c", ExpectedSourceAppID: "svc_c_app", Transport: saga.TransportRPC, RPCBinding: "svc_c.v1"},
+			{Name: "D", DependsOn: []string{"B", "C"}, Participant: "svc_d", ExpectedSourceAppID: "svc_d_app", Transport: saga.TransportRPC, RPCBinding: "svc_d.v1"},
+		},
+	}
+	if err := rpcWF.Validate(); err != nil {
+		t.Fatalf("expected valid RPC workflow, got %v", err)
+	}
+
+	// 2. 非法 RPC/MESSAGE 混合字段组合必须拒绝。
+	for name, step := range map[string]saga.StepSpec{
+		"rpc missing binding": {
+			Name: "B", Participant: "svc_b", ExpectedSourceAppID: "svc_b_app", Transport: saga.TransportRPC,
+		},
+		"rpc with command event": {
+			Name: "B", Participant: "svc_b", ExpectedSourceAppID: "svc_b_app", Transport: saga.TransportRPC, RPCBinding: "svc_b.v1", CommandEventType: "demo.saga.cmd.v1",
+		},
+		"message with rpc binding": {
+			Name: "B", Participant: "svc_b", Transport: saga.TransportMessage, RPCBinding: "svc_b.v1",
+			CommandEventType: "demo.saga.cmd.v1", ReplyEventType: "demo.saga.reply.v1",
+		},
+		"local with transport": {
+			Name: "A", Kind: saga.StepKindLocal, Transport: saga.TransportRPC, LocalExecute: noopLocalExec, LocalCompensate: noopLocalComp,
+		},
+		"unsupported transport": {
+			Name: "B", Participant: "svc_b", Transport: saga.StepTransport("GRPC_MAGIC"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wf := saga.Workflow{Name: "demo.invalid", Version: 1, Steps: []saga.StepSpec{step}}
+			if err := wf.Validate(); err == nil {
+				t.Fatalf("expected validation error for %s", name)
+			}
+		})
+	}
+
+	// 3. ValidateRPCCommand 不要求 ReplyEventType，但仍严格校摘要与协议字段；ValidateCommandMessage 仍强制 ReplyEventType。
+	sagaID, err := event.NewEventID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := event.TenantScope("tenant_rpc")
+	payload := []byte(`{"item":"book","qty":2}`)
+	cmd := saga.CommandMessage{
+		ProtocolVersion:   saga.ProtocolVersionV1,
+		SagaID:            sagaID,
+		OperationID:       "rpc-op-1",
+		WorkflowName:      "demo.rpc.parallel",
+		WorkflowVersion:   1,
+		StepName:          "B",
+		StepID:            "B",
+		Participant:       "svc_b",
+		OrchestratorAppID: "order_app",
+		TenantID:          "tenant_rpc",
+		Phase:             saga.PhaseForward,
+		Attempt:           1,
+		RequestDigest:     saga.ComputeStepDigest("demo.rpc.parallel", 1, "B", scope, payload),
+		Payload:           payload,
+	}
+	if err := saga.ValidateRPCCommand(cmd); err != nil {
+		t.Fatalf("ValidateRPCCommand should accept command without ReplyEventType: %v", err)
+	}
+	if err := saga.ValidateCommandMessage(cmd); !errors.Is(err, saga.ErrInvalidProtocol) {
+		t.Fatalf("ValidateCommandMessage must still require ReplyEventType, got %v", err)
+	}
+
+	// 4. 旧构造函数对 nil Outbox 仍返回 ErrNilOutbox（不静默放行）。
+	if _, err := saga.NewOrchestrator(nil, nil, saga.DefaultOrchestratorConfig("app")); !errors.Is(err, saga.ErrNilTxManager) {
+		t.Fatalf("expected ErrNilTxManager, got %v", err)
+	}
+	if _, err := saga.NewParticipant(nil, nil, "scope"); !errors.Is(err, saga.ErrNilTxManager) {
+		t.Fatalf("expected ErrNilTxManager, got %v", err)
+	}
+}
+
+func TestRPCWorkflowRequiresExpectedSourceIdentity(t *testing.T) {
+	for _, source := range []string{"", " \t", "invalid identity"} {
+		t.Run(source, func(t *testing.T) {
+			wf := saga.Workflow{Name: "rpc.identity", Version: 1, Steps: []saga.StepSpec{{
+				Name: "remote", Participant: "inventory.reserve", Transport: saga.TransportRPC,
+				RPCBinding: "inventory.v1", ExpectedSourceAppID: source,
+			}}}
+			if err := wf.Validate(); !errors.Is(err, saga.ErrInvalidStep) {
+				t.Fatalf("RPC source %q must be rejected: %v", source, err)
+			}
+		})
+	}
+	// 已发布的消息路径仍可由订阅绑定限制来源，不强迫旧流程填写该可选字段。
+	messageWF := saga.Workflow{Name: "message.identity", Version: 1, Steps: []saga.StepSpec{{
+		Name: "remote", Participant: "inventory.reserve", CommandEventType: "inventory.cmd.v1", ReplyEventType: "inventory.reply.v1",
+	}}}
+	if err := messageWF.Validate(); err != nil {
+		t.Fatalf("legacy MESSAGE source remains optional: %v", err)
+	}
+}

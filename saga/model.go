@@ -131,6 +131,9 @@ type StepState struct {
 	StepName           string          `json:"step_name"`
 	StepID             string          `json:"step_id"`
 	StepKind           StepKind        `json:"step_kind"`
+	Transport          StepTransport   `json:"transport,omitempty"`
+	RPCBinding         string          `json:"rpc_binding,omitempty"`
+	DispatchToken      int64           `json:"dispatch_token,omitempty"`
 	StepOrder          int             `json:"step_order"`
 	DependsOn          []string        `json:"depends_on"`
 	Participant        string          `json:"participant,omitempty"`

@@ -85,6 +85,9 @@ type stepRow struct {
 	StepName           string     `gorm:"column:step_name"`
 	StepID             string     `gorm:"column:step_id"`
 	StepKind           string     `gorm:"column:step_kind"`
+	Transport          string     `gorm:"column:transport"`
+	RPCBinding         string     `gorm:"column:rpc_binding"`
+	DispatchToken      int64      `gorm:"column:dispatch_token"`
 	StepOrder          int        `gorm:"column:step_order"`
 	DependsOn          []byte     `gorm:"column:depends_on"`
 	Participant        string     `gorm:"column:participant"`
@@ -121,12 +124,19 @@ func (r stepRow) toModel() (StepState, error) {
 	if err != nil {
 		return StepState{}, err
 	}
+	transport := StepTransport(r.Transport)
+	if StepKind(r.StepKind) == StepKindRemote && transport == "" {
+		transport = TransportMessage
+	}
 	return StepState{
 		ID:                 r.ID,
 		SagaID:             r.SagaID,
 		StepName:           r.StepName,
 		StepID:             r.StepID,
 		StepKind:           StepKind(r.StepKind),
+		Transport:          transport,
+		RPCBinding:         r.RPCBinding,
+		DispatchToken:      r.DispatchToken,
 		StepOrder:          r.StepOrder,
 		DependsOn:          deps,
 		Participant:        r.Participant,
@@ -220,7 +230,8 @@ func cloneTimePtr(t *time.Time) *time.Time {
 func loadStepsInDB(db *gorm.DB, sagaID string) ([]StepState, error) {
 	var rows []stepRow
 	if err := db.Raw(`
-		SELECT id, saga_id, step_name, step_id, step_kind, step_order, depends_on,
+		SELECT id, saga_id, step_name, step_id, step_kind, transport, rpc_binding, dispatch_token,
+		       step_order, depends_on,
 		       participant, expected_source_app, command_event_type, reply_event_type,
 		       status, request_digest, input_payload, ownership_result, resource_version,
 		       result_payload, forward_attempts, compensate_attempts, probe_attempts,
@@ -249,6 +260,7 @@ func updateStepInTx(txDB *gorm.DB, st StepState, now time.Time) error {
 	res := txDB.Exec(`
 		UPDATE sys_saga_step
 		SET status = ?,
+		    dispatch_token = ?,
 		    request_digest = ?,
 		    input_payload = ?,
 		    ownership_result = ?,
@@ -264,6 +276,7 @@ func updateStepInTx(txDB *gorm.DB, st StepState, now time.Time) error {
 		    updated_at = ?
 		WHERE id = ?`,
 		string(st.Status),
+		st.DispatchToken,
 		st.RequestDigest,
 		st.InputPayload,
 		string(st.Ownership),
@@ -356,19 +369,27 @@ func insertStepInTx(txDB *gorm.DB, st StepState, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	transport := string(st.Transport)
+	if st.StepKind == StepKindRemote && transport == "" {
+		transport = string(TransportMessage)
+	}
 	return txDB.Exec(`
 		INSERT INTO sys_saga_step (
-			id, saga_id, step_name, step_id, step_kind, step_order, depends_on,
+			id, saga_id, step_name, step_id, step_kind, transport, rpc_binding, dispatch_token,
+			step_order, depends_on,
 			participant, expected_source_app, command_event_type, reply_event_type,
 			status, request_digest, input_payload, ownership_result, resource_version,
 			result_payload, forward_attempts, compensate_attempts, probe_attempts,
 			next_action_at, timeout_at, error_code, last_error, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		st.ID,
 		st.SagaID,
 		st.StepName,
 		st.StepID,
 		string(st.StepKind),
+		transport,
+		st.RPCBinding,
+		st.DispatchToken,
 		st.StepOrder,
 		string(depsJSON),
 		st.Participant,

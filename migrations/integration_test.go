@@ -438,4 +438,86 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		}
 	})
 
+	t.Run("v0.0.3 upgrade backfills MESSAGE transport and preserves checksums", func(t *testing.T) {
+		// 1. 仅在本轮独占 schema 内模拟 v0.0.3 状态并写入一条在途 REMOTE 消息步骤。
+		for _, statement := range []string{
+			`ALTER TABLE sys_saga_step DROP CONSTRAINT chk_sys_saga_step_remote_fields`,
+			`ALTER TABLE sys_saga_step DROP COLUMN transport`,
+			`ALTER TABLE sys_saga_step DROP COLUMN rpc_binding`,
+			`ALTER TABLE sys_saga_step DROP COLUMN dispatch_token`,
+			`ALTER TABLE sys_saga_step ADD CONSTRAINT chk_sys_saga_step_remote_fields CHECK (
+				step_kind <> 'REMOTE' OR (
+					btrim(participant) <> '' AND
+					btrim(command_event_type) <> '' AND
+					btrim(reply_event_type) <> ''
+				)
+			)`,
+			`DELETE FROM sys_event_schema_migrations WHERE version = 4`,
+		} {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		sagaID, _ := event.NewEventID()
+		stepID, _ := event.NewEventID()
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO sys_saga_instance (
+				id, operation_id, idempotency_key, workflow_name, workflow_version, state_schema_version,
+				orchestrator_app_id, tenant_id, global_scope, status, request_digest, input_payload
+			) VALUES ($1, $2, 'v003-op', 'legacy.wf', 1, 1, 'firefly_it', 't1', false, 'RUNNING', 'digest-1', $3)`,
+			sagaID, sagaID, []byte(`{"v":3}`),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO sys_saga_step (
+				id, saga_id, step_name, step_id, step_kind, step_order, depends_on,
+				participant, expected_source_app, command_event_type, reply_event_type, status
+			) VALUES ($1, $2, 'B', 'B', 'REMOTE', 0, '[]'::jsonb, 'svc_b', 'firefly_it', 'demo.saga.b_cmd.v1', 'demo.saga.b_reply.v1', 'DISPATCHED')`,
+			stepID, sagaID,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		// 2. 升级应用迁移 0004：仅新增版本 4，历史 REMOTE 行自动回填为 MESSAGE，且 RPC 行不再要求事件字段。
+		newlyApplied, err := migrations.Apply(ctx, db)
+		if err != nil || len(newlyApplied) != 1 || newlyApplied[0].Version != 4 {
+			t.Fatalf("v0.0.3->0004 upgrade failed: applied=%+v err=%v", newlyApplied, err)
+		}
+		var gotTransport, gotBinding string
+		var gotDispatchToken int64
+		if err := db.QueryRowContext(ctx, `SELECT transport, rpc_binding, dispatch_token FROM sys_saga_step WHERE id = $1`, stepID).Scan(&gotTransport, &gotBinding, &gotDispatchToken); err != nil {
+			t.Fatal(err)
+		}
+		if gotTransport != "MESSAGE" || gotBinding != "" || gotDispatchToken != 0 {
+			t.Fatalf("unexpected backfilled step fields: transport=%q binding=%q token=%d", gotTransport, gotBinding, gotDispatchToken)
+		}
+
+		// 3. 验证 RPC 行约束：允许无事件字段的 RPC 行，拒绝无 rpc_binding 或携带事件字段的 RPC 行。
+		rpcStepID, _ := event.NewEventID()
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO sys_saga_step (
+				id, saga_id, step_name, step_id, step_kind, transport, rpc_binding, step_order, depends_on,
+				participant, status
+			) VALUES ($1, $2, 'C', 'C', 'REMOTE', 'RPC', 'svc_c.v1', 1, '[]'::jsonb, 'svc_c', 'PENDING')`,
+			rpcStepID, sagaID,
+		); err != nil {
+			t.Fatalf("valid RPC step row rejected by 0004 constraint: %v", err)
+		}
+		badRPCStepID, _ := event.NewEventID()
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO sys_saga_step (
+				id, saga_id, step_name, step_id, step_kind, transport, rpc_binding, step_order, depends_on,
+				participant, command_event_type, status
+			) VALUES ($1, $2, 'D', 'D', 'REMOTE', 'RPC', 'svc_d.v1', 2, '[]'::jsonb, 'svc_d', 'demo.saga.d_cmd.v1', 'PENDING')`,
+			badRPCStepID, sagaID,
+		); err == nil {
+			t.Fatal("RPC step carrying command_event_type must be rejected by 0004 constraint")
+		}
+		if err := migrations.VerifyApplied(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 }

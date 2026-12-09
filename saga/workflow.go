@@ -115,9 +115,14 @@ type StepSpec struct {
 
 	// 远端参与方绑定字段（StepKindRemote 必填）。
 	Participant         string
-	ExpectedSourceAppID string
-	CommandEventType    string
-	ReplyEventType      string
+	ExpectedSourceAppID string // RPC 必填；消息兼容路径仍允许由订阅绑定限制可信来源。
+	// Transport 显式选择 MESSAGE 或 RPC；旧远端步骤未填时按兼容规则默认为 MESSAGE。
+	Transport StepTransport
+	// RPCBinding 为 TransportRPC 使用的逻辑客户端绑定键（在组合根绑定具体 RPCInvoker，不序列化地址/凭据）。
+	RPCBinding string
+	// CommandEventType / ReplyEventType 仅用于 TransportMessage，RPC 步骤无需且不得填写。
+	CommandEventType string
+	ReplyEventType   string
 
 	// 超时与重试策略（零值回落到 OrchestratorConfig 默认值）。
 	Timeout               time.Duration
@@ -143,12 +148,20 @@ func (s StepSpec) normalized() StepSpec {
 	if out.StepID == "" {
 		out.StepID = out.Name
 	}
+	out.Participant = strings.TrimSpace(out.Participant)
+	out.ExpectedSourceAppID = strings.TrimSpace(out.ExpectedSourceAppID)
+	out.RPCBinding = strings.TrimSpace(out.RPCBinding)
+	out.CommandEventType = strings.TrimSpace(out.CommandEventType)
+	out.ReplyEventType = strings.TrimSpace(out.ReplyEventType)
 	if out.Kind == "" {
 		if out.LocalExecute != nil {
 			out.Kind = StepKindLocal
 		} else {
 			out.Kind = StepKindRemote
 		}
+	}
+	if out.Kind == StepKindRemote && out.Transport == "" {
+		out.Transport = TransportMessage
 	}
 	if out.UnknownPolicy == "" {
 		out.UnknownPolicy = UnknownPolicyCompensate
@@ -247,6 +260,9 @@ func compileWorkflow(w Workflow) (*compiledWorkflow, error) {
 
 		switch step.Kind {
 		case StepKindLocal:
+			if step.Transport != "" || step.RPCBinding != "" {
+				return nil, fmt.Errorf("%w: local step %q must not specify remote transport or rpc_binding", ErrInvalidStep, step.Name)
+			}
 			if step.LocalExecute == nil {
 				return nil, fmt.Errorf("%w: local step %q requires LocalExecute", ErrInvalidStep, step.Name)
 			}
@@ -254,11 +270,30 @@ func compileWorkflow(w Workflow) (*compiledWorkflow, error) {
 				return nil, fmt.Errorf("%w: local step %q requires LocalCompensate", ErrInvalidStep, step.Name)
 			}
 		case StepKindRemote:
-			if strings.TrimSpace(step.Participant) == "" {
+			if step.Participant == "" {
 				return nil, fmt.Errorf("%w: remote step %q requires Participant", ErrInvalidStep, step.Name)
 			}
-			if strings.TrimSpace(step.CommandEventType) == "" || strings.TrimSpace(step.ReplyEventType) == "" {
-				return nil, fmt.Errorf("%w: remote step %q requires CommandEventType and ReplyEventType", ErrInvalidStep, step.Name)
+			if err := step.Transport.Validate(); err != nil {
+				return nil, fmt.Errorf("%w: step %q: %v", ErrInvalidStep, step.Name, err)
+			}
+			switch step.Transport {
+			case TransportMessage:
+				if step.CommandEventType == "" || step.ReplyEventType == "" {
+					return nil, fmt.Errorf("%w: remote MESSAGE step %q requires CommandEventType and ReplyEventType", ErrInvalidStep, step.Name)
+				}
+				if step.RPCBinding != "" {
+					return nil, fmt.Errorf("%w: remote MESSAGE step %q must not set RPCBinding", ErrInvalidStep, step.Name)
+				}
+			case TransportRPC:
+				if step.ExpectedSourceAppID == "" {
+					return nil, fmt.Errorf("%w: remote RPC step %q requires ExpectedSourceAppID", ErrInvalidStep, step.Name)
+				}
+				if err := validateRPCBindingName(step.RPCBinding); err != nil {
+					return nil, fmt.Errorf("%w: remote RPC step %q: %v", ErrInvalidStep, step.Name, err)
+				}
+				if step.CommandEventType != "" || step.ReplyEventType != "" {
+					return nil, fmt.Errorf("%w: remote RPC step %q must not set CommandEventType or ReplyEventType", ErrInvalidStep, step.Name)
+				}
 			}
 			if step.ExpectedSourceAppID != "" {
 				if err := event.ValidateRouteSlot("expected_source_app_id", step.ExpectedSourceAppID); err != nil {

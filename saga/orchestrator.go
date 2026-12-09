@@ -23,6 +23,7 @@ const (
 	defaultMaxCompensateAttempts = 8
 	defaultWaitPollInterval      = 25 * time.Millisecond
 	defaultClaimBatchSize        = 16
+	defaultMaxRPCConcurrency     = 8
 )
 
 // OrchestratorConfig 配置嵌入式持久化 Saga 编排器的运行与恢复参数。
@@ -35,6 +36,7 @@ type OrchestratorConfig struct {
 	DefaultMaxCompensateAttempts int
 	WaitPollInterval             time.Duration
 	ClaimBatchSize               int
+	MaxRPCConcurrency            int
 }
 
 // DefaultOrchestratorConfig 返回安全的编排器默认配置。
@@ -48,6 +50,7 @@ func DefaultOrchestratorConfig(orchestratorAppID string) OrchestratorConfig {
 		DefaultMaxCompensateAttempts: defaultMaxCompensateAttempts,
 		WaitPollInterval:             defaultWaitPollInterval,
 		ClaimBatchSize:               defaultClaimBatchSize,
+		MaxRPCConcurrency:            defaultMaxRPCConcurrency,
 	}
 }
 
@@ -72,6 +75,9 @@ func (c OrchestratorConfig) withDefaults() OrchestratorConfig {
 	}
 	if c.ClaimBatchSize == 0 {
 		c.ClaimBatchSize = defaultClaimBatchSize
+	}
+	if c.MaxRPCConcurrency == 0 {
+		c.MaxRPCConcurrency = defaultMaxRPCConcurrency
 	}
 	return c
 }
@@ -102,6 +108,9 @@ func (c OrchestratorConfig) Validate() error {
 	if c.ClaimBatchSize <= 0 {
 		return fmt.Errorf("%w: claim_batch_size must be > 0", ErrInvalidConfig)
 	}
+	if c.MaxRPCConcurrency <= 0 {
+		return fmt.Errorf("%w: max_rpc_concurrency must be > 0", ErrInvalidConfig)
+	}
 	return nil
 }
 
@@ -117,6 +126,46 @@ func WithOrchestratorClock(now func() time.Time) OrchestratorOption {
 	}
 }
 
+// WithOutbox 为中立构造的编排器注入事务 Outbox（仅当流程包含 MESSAGE 传输步骤时需要）。
+func WithOutbox(ob outbox.Outbox) OrchestratorOption {
+	return func(o *Orchestrator) {
+		if ob != nil {
+			o.outbox = ob
+		}
+	}
+}
+
+// WithRPCInvoker 为编排器绑定逻辑 RPC 调用端口（与 StepSpec.RPCBinding 对应）。
+func WithRPCInvoker(binding string, invoker RPCInvoker) OrchestratorOption {
+	return func(o *Orchestrator) {
+		binding = strings.TrimSpace(binding)
+		if binding == "" || invoker == nil {
+			o.optErr = errors.Join(o.optErr, fmt.Errorf("%w: rpc binding name and invoker are required", ErrInvalidConfig))
+			return
+		}
+		if err := validateRPCBindingName(binding); err != nil {
+			o.optErr = errors.Join(o.optErr, err)
+			return
+		}
+		if _, dup := o.rpcInvokers[binding]; dup {
+			o.optErr = errors.Join(o.optErr, fmt.Errorf("%w: duplicate rpc binding %q", ErrInvalidConfig, binding))
+			return
+		}
+		o.rpcInvokers[binding] = invoker
+	}
+}
+
+// WithMaxRPCConcurrency 设置单实例并发执行并行分支 RPC 的上限。
+func WithMaxRPCConcurrency(n int) OrchestratorOption {
+	return func(o *Orchestrator) {
+		if n <= 0 {
+			o.optErr = errors.Join(o.optErr, fmt.Errorf("%w: max_rpc_concurrency must be > 0", ErrInvalidConfig))
+			return
+		}
+		o.cfg.MaxRPCConcurrency = n
+	}
+}
+
 // StartRequest 描述一次 Saga 事务发起请求。
 type StartRequest struct {
 	WorkflowName    string
@@ -127,13 +176,17 @@ type StartRequest struct {
 	Input           []byte // 进入持久化及步骤处理前统一规范为 JSON；空输入为 null，非 JSON 字节编码为 base64 JSON 字符串。
 }
 
-// Orchestrator 是嵌入发起应用的持久化 Saga 编排器。
+// Orchestrator 是嵌入发起应用的持久化 Saga 编排器，同时支持 MESSAGE 与 RPC 远端传输。
 // 构造不访问数据库，也不执行 AutoMigrate。
 type Orchestrator struct {
 	txMgr  TxManager
 	outbox outbox.Outbox
 	cfg    OrchestratorConfig
 	now    func() time.Time
+	optErr error
+
+	rpcMu       sync.RWMutex
+	rpcInvokers map[string]RPCInvoker
 
 	wfMu      sync.RWMutex
 	workflows map[workflowKey]*compiledWorkflow
@@ -144,7 +197,7 @@ type Orchestrator struct {
 	wakeupCh chan struct{}
 }
 
-// NewOrchestrator 创建持久化 Saga 编排器。
+// NewOrchestrator 创建消息传输兼容的持久化 Saga 编排器（保持 v0.0.3 对 nil Outbox 返回 ErrNilOutbox 的行为）。
 func NewOrchestrator(txMgr TxManager, ob outbox.Outbox, cfg OrchestratorConfig, opts ...OrchestratorOption) (*Orchestrator, error) {
 	if txMgr == nil {
 		return nil, ErrNilTxManager
@@ -152,25 +205,68 @@ func NewOrchestrator(txMgr TxManager, ob outbox.Outbox, cfg OrchestratorConfig, 
 	if ob == nil {
 		return nil, ErrNilOutbox
 	}
+	combined := make([]OrchestratorOption, 0, len(opts)+1)
+	combined = append(combined, WithOutbox(ob))
+	combined = append(combined, opts...)
+	return NewStepOrchestrator(txMgr, cfg, combined...)
+}
+
+// NewStepOrchestrator 创建传输中立的持久化 Saga 编排器：
+// 纯 RPC 或纯本地流程无需传入 Outbox；通过 WithRPCInvoker 绑定 RPC 调用端口，通过 WithOutbox 按需启用消息传输。
+func NewStepOrchestrator(txMgr TxManager, cfg OrchestratorConfig, opts ...OrchestratorOption) (*Orchestrator, error) {
+	if txMgr == nil {
+		return nil, ErrNilTxManager
+	}
 	cfg = cfg.withDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	o := &Orchestrator{
-		txMgr:     txMgr,
-		outbox:    ob,
-		cfg:       cfg,
-		now:       func() time.Time { return time.Now().UTC() },
-		workflows: make(map[workflowKey]*compiledWorkflow),
-		waiters:   make(map[string][]chan struct{}),
-		wakeupCh:  make(chan struct{}, 1),
+		txMgr:       txMgr,
+		cfg:         cfg,
+		now:         func() time.Time { return time.Now().UTC() },
+		rpcInvokers: make(map[string]RPCInvoker),
+		workflows:   make(map[workflowKey]*compiledWorkflow),
+		waiters:     make(map[string][]chan struct{}),
+		wakeupCh:    make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(o)
 		}
 	}
+	if o.optErr != nil {
+		return nil, o.optErr
+	}
 	return o, nil
+}
+
+// RegisterRPCInvoker 登记逻辑 RPCBinding 对应的客户端调用端口（须在注册依赖该绑定的流程前调用）。
+func (o *Orchestrator) RegisterRPCInvoker(binding string, invoker RPCInvoker) error {
+	if o == nil {
+		return ErrInvalidConfig
+	}
+	binding = strings.TrimSpace(binding)
+	if err := validateRPCBindingName(binding); err != nil {
+		return err
+	}
+	if invoker == nil {
+		return fmt.Errorf("%w: nil rpc invoker for binding %q", ErrInvalidConfig, binding)
+	}
+	o.rpcMu.Lock()
+	defer o.rpcMu.Unlock()
+	if _, dup := o.rpcInvokers[binding]; dup {
+		return fmt.Errorf("%w: duplicate rpc binding %q", ErrInvalidConfig, binding)
+	}
+	o.rpcInvokers[binding] = invoker
+	return nil
+}
+
+func (o *Orchestrator) lookupRPCInvoker(binding string) (RPCInvoker, bool) {
+	o.rpcMu.RLock()
+	defer o.rpcMu.RUnlock()
+	inv, ok := o.rpcInvokers[binding]
+	return inv, ok
 }
 
 // WakeupChannel 返回本地状态变化后的非阻塞唤醒通道，供 RecoveryWorker 使用。
@@ -227,6 +323,7 @@ func (o *Orchestrator) subscribeWaiter(sagaID string) (<-chan struct{}, func()) 
 
 // RegisterWorkflow 注册一个版本化的 Saga 流程定义。
 // 同一流程的不同版本可同时注册，确保历史实例在终结前继续使用原版本定义。
+// 若流程包含 MESSAGE 步骤则要求已装配 Outbox；若包含 RPC 步骤则要求对应 RPCBinding 已注册。
 func (o *Orchestrator) RegisterWorkflow(wf Workflow) error {
 	if o == nil {
 		return ErrInvalidConfig
@@ -234,6 +331,21 @@ func (o *Orchestrator) RegisterWorkflow(wf Workflow) error {
 	compiled, err := compileWorkflow(wf)
 	if err != nil {
 		return err
+	}
+	for _, step := range compiled.spec.Steps {
+		if step.Kind != StepKindRemote {
+			continue
+		}
+		switch step.Transport {
+		case TransportMessage:
+			if o.outbox == nil {
+				return fmt.Errorf("%w: workflow %q step %q uses MESSAGE transport without outbox", ErrNilOutbox, compiled.spec.Name, step.Name)
+			}
+		case TransportRPC:
+			if _, ok := o.lookupRPCInvoker(step.RPCBinding); !ok {
+				return fmt.Errorf("%w: workflow %q step %q requires rpc_binding %q", ErrMissingRPCBinding, compiled.spec.Name, step.Name, step.RPCBinding)
+			}
+		}
 	}
 	key := workflowKey{name: compiled.spec.Name, version: compiled.spec.Version}
 	o.wfMu.Lock()
@@ -385,6 +497,8 @@ func (o *Orchestrator) Start(ctx context.Context, req StartRequest) (*Instance, 
 				StepName:          spec.Name,
 				StepID:            spec.StepID,
 				StepKind:          spec.Kind,
+				Transport:         spec.Transport,
+				RPCBinding:        spec.RPCBinding,
 				StepOrder:         idx,
 				DependsOn:         append([]string(nil), spec.DependsOn...),
 				Participant:       spec.Participant,
@@ -653,6 +767,9 @@ func (o *Orchestrator) HandleReply(txCtx context.Context, env *event.Envelope) e
 	if err != nil {
 		return err
 	}
+	if err := verifyStepsMatchWorkflow(steps, cw); err != nil {
+		return err
+	}
 
 	targetIdx := -1
 	for i := range steps {
@@ -668,6 +785,9 @@ func (o *Orchestrator) HandleReply(txCtx context.Context, env *event.Envelope) e
 	target := &steps[targetIdx]
 	if target.StepKind != StepKindRemote {
 		return fmt.Errorf("%w: reply received for non-remote step %q", ErrUntrustedReply, target.StepName)
+	}
+	if target.Transport != TransportMessage {
+		return fmt.Errorf("%w: message reply received for non-MESSAGE step %q (transport=%q)", ErrUntrustedReply, target.StepName, target.Transport)
 	}
 	if target.StepID != reply.StepID || target.Participant != reply.Participant {
 		return fmt.Errorf("%w: step_id or participant mismatch for step %q", ErrUntrustedReply, target.StepName)
@@ -689,202 +809,10 @@ func (o *Orchestrator) HandleReply(txCtx context.Context, env *event.Envelope) e
 	}
 
 	now := o.now().UTC()
-	stepSpec := cw.byName[target.StepName]
-	changed := false
-
-	switch inst.Status {
-	case StatusRunning:
-		if target.Status == StepDispatched || target.Status == StepUnknown {
-			switch reply.Outcome {
-			case OutcomeSucceeded:
-				target.Status = StepApplied
-				target.Ownership = reply.Ownership
-				target.ResourceVersion = reply.ResourceVersion
-				target.ResultPayload = append([]byte(nil), reply.ResultPayload...)
-				target.ErrorCode = ""
-				target.LastError = ""
-				target.NextActionAt = nil
-				target.TimeoutAt = nil
-				if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-				changed = true
-				if err := o.progressForwardInTx(txCtx, txDB, cw, &inst, steps, now, false); err != nil {
-					return err
-				}
-			case OutcomeRejected:
-				target.Status = StepRejected
-				target.ErrorCode = reply.ErrorCode
-				target.LastError = reply.ErrorMessage
-				target.NextActionAt = nil
-				target.TimeoutAt = nil
-				if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-				inst.FailureStep = target.StepName
-				inst.FailureCode = reply.ErrorCode
-				inst.LastError = reply.ErrorMessage
-				changed = true
-				if err := o.enterCompensationInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-					return err
-				}
-			case OutcomeUnknown:
-				target.Status = StepUnknown
-				target.ErrorCode = reply.ErrorCode
-				target.LastError = reply.ErrorMessage
-				changed = true
-				if stepSpec.UnknownPolicy == UnknownPolicyManual {
-					target.NextActionAt = nil
-					target.TimeoutAt = nil
-					if err := updateStepInTx(txDB, *target, now); err != nil {
-						return err
-					}
-					inst.Status = StatusManualRequired
-					inst.FailureStep = target.StepName
-					inst.FailureCode = firstNonEmpty(reply.ErrorCode, "STEP_OUTCOME_UNKNOWN")
-					inst.LastError = firstNonEmpty(reply.ErrorMessage, "participant reported unknown outcome")
-				} else {
-					next := now.Add(o.cfg.RetryBackoff)
-					target.NextActionAt = &next
-					target.TimeoutAt = &next
-					if err := updateStepInTx(txDB, *target, now); err != nil {
-						return err
-					}
-				}
-			case OutcomeCancelled, OutcomeCompensated:
-				if reply.Outcome == OutcomeCancelled {
-					target.Status = StepCancelled
-				} else {
-					target.Status = StepCompensated
-				}
-				target.ErrorCode = reply.ErrorCode
-				target.LastError = reply.ErrorMessage
-				target.NextActionAt = nil
-				target.TimeoutAt = nil
-				if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-				inst.FailureStep = target.StepName
-				inst.FailureCode = firstNonEmpty(reply.ErrorCode, string(reply.Outcome))
-				inst.LastError = firstNonEmpty(reply.ErrorMessage, "step cancelled on participant")
-				changed = true
-				if err := o.enterCompensationInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-					return err
-				}
-			case OutcomeCompensationFailed:
-				target.Status = StepCompensationFailed
-				target.ErrorCode = reply.ErrorCode
-				target.LastError = reply.ErrorMessage
-				target.NextActionAt = nil
-				target.TimeoutAt = nil
-				if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-				inst.Status = StatusManualRequired
-				inst.FailureStep = target.StepName
-				inst.FailureCode = firstNonEmpty(reply.ErrorCode, "COMPENSATION_FAILED")
-				inst.LastError = reply.ErrorMessage
-				changed = true
-			}
-		}
-
-	case StatusCompensating:
-		if target.Status == StepCompensating || target.Status == StepDispatched || target.Status == StepUnknown {
-			switch reply.Outcome {
-			case OutcomeCompensated:
-				target.Status = StepCompensated
-				target.ErrorCode = ""
-				target.LastError = ""
-				target.NextActionAt = nil
-				target.TimeoutAt = nil
-				if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-				changed = true
-				if err := o.advanceCompensationInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-					return err
-				}
-			case OutcomeCancelled:
-				target.Status = StepCancelled
-				target.ErrorCode = ""
-				target.LastError = ""
-				target.NextActionAt = nil
-				target.TimeoutAt = nil
-				if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-				changed = true
-				if err := o.advanceCompensationInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-					return err
-				}
-			case OutcomeRejected:
-				// 在途正向确定拒绝：参与方已回滚且未留下业务效果，视同本节点收口。
-				target.Status = StepRejected
-				target.ErrorCode = reply.ErrorCode
-				target.LastError = reply.ErrorMessage
-				target.NextActionAt = nil
-				target.TimeoutAt = nil
-				if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-				changed = true
-				if err := o.advanceCompensationInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-					return err
-				}
-			case OutcomeSucceeded:
-				// 补偿阶段收到迟到的正向成功回传：保留其正向结果元数据，绝不回退到 APPLIED 或启动下游，确保继续补偿。
-				target.Ownership = reply.Ownership
-				target.ResourceVersion = reply.ResourceVersion
-				target.ResultPayload = append([]byte(nil), reply.ResultPayload...)
-				changed = true
-				if target.Status != StepCompensating {
-					if err := o.dispatchRemoteCompensateInTx(txCtx, txDB, &inst, target, stepSpec, now); err != nil {
-						return err
-					}
-				} else if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-			case OutcomeCompensationFailed:
-				target.Status = StepCompensationFailed
-				target.ErrorCode = reply.ErrorCode
-				target.LastError = reply.ErrorMessage
-				target.NextActionAt = nil
-				target.TimeoutAt = nil
-				if err := updateStepInTx(txDB, *target, now); err != nil {
-					return err
-				}
-				inst.Status = StatusManualRequired
-				inst.FailureStep = target.StepName
-				inst.FailureCode = firstNonEmpty(reply.ErrorCode, "COMPENSATION_FAILED")
-				inst.LastError = firstNonEmpty(reply.ErrorMessage, "participant compensation failed")
-				changed = true
-			case OutcomeUnknown:
-				target.ErrorCode = reply.ErrorCode
-				target.LastError = reply.ErrorMessage
-				changed = true
-				if stepSpec.UnknownPolicy == UnknownPolicyManual || target.CompensateAttempts >= o.maxCompensateAttempts(stepSpec) {
-					target.Status = StepCompensationFailed
-					target.NextActionAt = nil
-					target.TimeoutAt = nil
-					if err := updateStepInTx(txDB, *target, now); err != nil {
-						return err
-					}
-					inst.Status = StatusManualRequired
-					inst.FailureStep = target.StepName
-					inst.FailureCode = firstNonEmpty(reply.ErrorCode, "COMPENSATION_UNKNOWN")
-					inst.LastError = firstNonEmpty(reply.ErrorMessage, "compensation outcome unknown")
-				} else {
-					next := now.Add(o.cfg.RetryBackoff)
-					target.NextActionAt = &next
-					target.TimeoutAt = &next
-					if err := updateStepInTx(txDB, *target, now); err != nil {
-						return err
-					}
-				}
-			}
-		}
+	changed, err := o.applyVerifiedReplyInTx(txCtx, txDB, cw, &inst, steps, target, reply, now)
+	if err != nil {
+		return err
 	}
-
 	if !changed {
 		return nil
 	}
@@ -921,6 +849,217 @@ func (o *Orchestrator) HandleReply(txCtx context.Context, env *event.Envelope) e
 		o.notifyWaiters(sagaID)
 		o.signalWakeup()
 	})
+}
+
+func (o *Orchestrator) applyVerifiedReplyInTx(
+	txCtx context.Context,
+	txDB *gorm.DB,
+	cw *compiledWorkflow,
+	inst *Instance,
+	steps []StepState,
+	target *StepState,
+	reply ReplyMessage,
+	now time.Time,
+) (bool, error) {
+	if inst.Status.IsTerminal() {
+		return false, nil
+	}
+	stepSpec := cw.byName[target.StepName]
+	changed := false
+
+	switch inst.Status {
+	case StatusRunning:
+		if target.Status == StepDispatched || target.Status == StepUnknown {
+			switch reply.Outcome {
+			case OutcomeSucceeded:
+				target.Status = StepApplied
+				target.Ownership = reply.Ownership
+				target.ResourceVersion = reply.ResourceVersion
+				target.ResultPayload = append([]byte(nil), reply.ResultPayload...)
+				target.ErrorCode = ""
+				target.LastError = ""
+				target.NextActionAt = nil
+				target.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+				changed = true
+				if err := o.progressForwardInTx(txCtx, txDB, cw, inst, steps, now, false); err != nil {
+					return false, err
+				}
+			case OutcomeRejected:
+				target.Status = StepRejected
+				target.ErrorCode = reply.ErrorCode
+				target.LastError = reply.ErrorMessage
+				target.NextActionAt = nil
+				target.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+				inst.FailureStep = target.StepName
+				inst.FailureCode = reply.ErrorCode
+				inst.LastError = reply.ErrorMessage
+				changed = true
+				if err := o.enterCompensationInTx(txCtx, txDB, cw, inst, steps, now); err != nil {
+					return false, err
+				}
+			case OutcomeUnknown:
+				target.Status = StepUnknown
+				target.ErrorCode = reply.ErrorCode
+				target.LastError = reply.ErrorMessage
+				changed = true
+				if stepSpec.UnknownPolicy == UnknownPolicyManual {
+					target.NextActionAt = nil
+					target.TimeoutAt = nil
+					if err := updateStepInTx(txDB, *target, now); err != nil {
+						return false, err
+					}
+					inst.Status = StatusManualRequired
+					inst.FailureStep = target.StepName
+					inst.FailureCode = firstNonEmpty(reply.ErrorCode, "STEP_OUTCOME_UNKNOWN")
+					inst.LastError = firstNonEmpty(reply.ErrorMessage, "participant reported unknown outcome")
+				} else {
+					next := now.Add(o.cfg.RetryBackoff)
+					target.NextActionAt = &next
+					target.TimeoutAt = &next
+					if err := updateStepInTx(txDB, *target, now); err != nil {
+						return false, err
+					}
+				}
+			case OutcomeCancelled, OutcomeCompensated:
+				if reply.Outcome == OutcomeCancelled {
+					target.Status = StepCancelled
+				} else {
+					target.Status = StepCompensated
+				}
+				target.ErrorCode = reply.ErrorCode
+				target.LastError = reply.ErrorMessage
+				target.NextActionAt = nil
+				target.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+				inst.FailureStep = target.StepName
+				inst.FailureCode = firstNonEmpty(reply.ErrorCode, string(reply.Outcome))
+				inst.LastError = firstNonEmpty(reply.ErrorMessage, "step cancelled on participant")
+				changed = true
+				if err := o.enterCompensationInTx(txCtx, txDB, cw, inst, steps, now); err != nil {
+					return false, err
+				}
+			case OutcomeCompensationFailed:
+				target.Status = StepCompensationFailed
+				target.ErrorCode = reply.ErrorCode
+				target.LastError = reply.ErrorMessage
+				target.NextActionAt = nil
+				target.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+				inst.Status = StatusManualRequired
+				inst.FailureStep = target.StepName
+				inst.FailureCode = firstNonEmpty(reply.ErrorCode, "COMPENSATION_FAILED")
+				inst.LastError = reply.ErrorMessage
+				changed = true
+			}
+		}
+
+	case StatusCompensating:
+		if target.Status == StepCompensating || target.Status == StepDispatched || target.Status == StepUnknown {
+			switch reply.Outcome {
+			case OutcomeCompensated:
+				target.Status = StepCompensated
+				target.ErrorCode = ""
+				target.LastError = ""
+				target.NextActionAt = nil
+				target.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+				changed = true
+				if err := o.advanceCompensationInTx(txCtx, txDB, cw, inst, steps, now); err != nil {
+					return false, err
+				}
+			case OutcomeCancelled:
+				target.Status = StepCancelled
+				target.ErrorCode = ""
+				target.LastError = ""
+				target.NextActionAt = nil
+				target.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+				changed = true
+				if err := o.advanceCompensationInTx(txCtx, txDB, cw, inst, steps, now); err != nil {
+					return false, err
+				}
+			case OutcomeRejected:
+				// 在途正向确定拒绝：参与方已回滚且未留下业务效果，视同本节点收口。
+				target.Status = StepRejected
+				target.ErrorCode = reply.ErrorCode
+				target.LastError = reply.ErrorMessage
+				target.NextActionAt = nil
+				target.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+				changed = true
+				if err := o.advanceCompensationInTx(txCtx, txDB, cw, inst, steps, now); err != nil {
+					return false, err
+				}
+			case OutcomeSucceeded:
+				// 补偿阶段收到迟到的正向成功回传：保留其正向结果元数据，绝不回退到 APPLIED 或启动下游，确保继续补偿。
+				target.Ownership = reply.Ownership
+				target.ResourceVersion = reply.ResourceVersion
+				target.ResultPayload = append([]byte(nil), reply.ResultPayload...)
+				changed = true
+				if target.Status != StepCompensating {
+					if err := o.startRemoteCompensationInTx(txCtx, txDB, inst, target, stepSpec, now); err != nil {
+						return false, err
+					}
+				} else if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+			case OutcomeCompensationFailed:
+				target.Status = StepCompensationFailed
+				target.ErrorCode = reply.ErrorCode
+				target.LastError = reply.ErrorMessage
+				target.NextActionAt = nil
+				target.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *target, now); err != nil {
+					return false, err
+				}
+				inst.Status = StatusManualRequired
+				inst.FailureStep = target.StepName
+				inst.FailureCode = firstNonEmpty(reply.ErrorCode, "COMPENSATION_FAILED")
+				inst.LastError = firstNonEmpty(reply.ErrorMessage, "participant compensation failed")
+				changed = true
+			case OutcomeUnknown:
+				target.ErrorCode = reply.ErrorCode
+				target.LastError = reply.ErrorMessage
+				changed = true
+				if stepSpec.UnknownPolicy == UnknownPolicyManual || target.CompensateAttempts >= o.maxCompensateAttempts(stepSpec) {
+					target.Status = StepCompensationFailed
+					target.NextActionAt = nil
+					target.TimeoutAt = nil
+					if err := updateStepInTx(txDB, *target, now); err != nil {
+						return false, err
+					}
+					inst.Status = StatusManualRequired
+					inst.FailureStep = target.StepName
+					inst.FailureCode = firstNonEmpty(reply.ErrorCode, "COMPENSATION_UNKNOWN")
+					inst.LastError = firstNonEmpty(reply.ErrorMessage, "compensation outcome unknown")
+				} else {
+					next := now.Add(o.cfg.RetryBackoff)
+					target.NextActionAt = &next
+					target.TimeoutAt = &next
+					if err := updateStepInTx(txDB, *target, now); err != nil {
+						return false, err
+					}
+				}
+			}
+		}
+	}
+	return changed, nil
 }
 
 // ClaimDue 以短事务 + SKIP LOCKED 抢占一批到期或租约过期的未终结 Saga 实例，颁发递增 claim_token。
@@ -990,9 +1129,24 @@ func (o *Orchestrator) ClaimDue(ctx context.Context, limit int) ([]ClaimedSaga, 
 }
 
 // AdvanceClaimed 在 claim_token CAS Fencing 保护下推进单个已抢占 Saga 实例：
-// 驱动本地步骤执行/补偿、远端超时查证/重传、远端补偿重发及超限转人工处理。
+// 驱动本地步骤执行/补偿、MESSAGE 超时查证与补偿重发、以及 RPC 的「事务 A 准备 → 事务外并发调用 → 事务 B 落盘」。
 // 若租约已被新实例接管或已被回传消息更新，立即返回 ErrLeaseLost 且不写入任何状态。
 func (o *Orchestrator) AdvanceClaimed(ctx context.Context, claimed ClaimedSaga) error {
+	return o.advanceClaimed(ctx, claimed, 0)
+}
+
+// recoveryTransactionContext 只在 Worker 指定预算时增加数据库期限；
+// 公开手工推进入口沿用调用方 Context 的期限，保持消息路径的既有语义。
+func recoveryTransactionContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeout(ctx, timeout)
+	}
+	return context.WithCancel(ctx)
+}
+
+// advanceClaimed 对短数据库操作分别限时，远端调用继承服务级 Context，
+// 避免扫描或前一笔实例的预算截断仍在自身步骤期限内的 RPC。
+func (o *Orchestrator) advanceClaimed(ctx context.Context, claimed ClaimedSaga, transactionTimeout time.Duration) error {
 	if o == nil {
 		return ErrInvalidConfig
 	}
@@ -1003,88 +1157,41 @@ func (o *Orchestrator) AdvanceClaimed(ctx context.Context, claimed ClaimedSaga) 
 		return ErrLeaseLost
 	}
 
-	return o.txMgr.InTx(ctx, func(txCtx context.Context) error {
-		txDB, err := o.txMgr.TxDB(txCtx)
-		if err != nil {
-			return err
-		}
-		instRow, err := lockInstanceByClaim(txDB, claimed.SagaID, claimed.ClaimToken)
-		if err != nil {
-			return err
-		}
-		now := o.now().UTC()
-		steps, err := loadStepsInDB(txDB, instRow.ID)
-		if err != nil {
-			return err
-		}
-		inst := instRow.toModel(steps)
-
-		if inst.Status.IsTerminal() {
-			return o.saveClaimedInstanceCAS(txDB, inst, claimed.ClaimToken, now)
-		}
-
-		cw, err := o.lookupWorkflow(inst.WorkflowName, inst.WorkflowVersion)
-		if err != nil {
-			return err
-		}
-
-		switch inst.Status {
-		case StatusRunning:
-			// 1. 执行已就绪的本地步骤（如位于远端节点之后的本地节点）。
-			if err := o.executeReadyLocalStepsInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-				return err
-			}
-			// 2. 处理超时或到期需查证/重传的远端步骤（仅在仍处于 RUNNING 时）。
-			if inst.Status == StatusRunning {
-				if err := o.handleDueForwardStepsInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-					return err
-				}
-			}
-			// 3. 推进后续已就绪节点或收敛为 SUCCEEDED。
-			if inst.Status == StatusRunning {
-				if err := o.progressForwardInTx(txCtx, txDB, cw, &inst, steps, now, false); err != nil {
-					return err
-				}
-			}
-
-		case StatusCompensating:
-			// 1. 先检查并派发所有反向依赖已满足的待补偿节点。
-			if err := o.advanceCompensationInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-				return err
-			}
-			// 2. 执行到期本地补偿与重发到期远端补偿命令。
-			if inst.Status == StatusCompensating {
-				if err := o.handleDueCompensationStepsInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-					return err
-				}
-			}
-			// 3. 再次收敛反向依赖与全局 COMPENSATED 终态。
-			if inst.Status == StatusCompensating {
-				if err := o.advanceCompensationInTx(txCtx, txDB, cw, &inst, steps, now); err != nil {
-					return err
-				}
-			}
-		}
-
-		inst.NextWakeAt = o.computeNextWakeAt(inst.Status, steps, now)
-		if err := o.saveClaimedInstanceCAS(txDB, inst, claimed.ClaimToken, now); err != nil {
-			return err
-		}
-
-		sagaID := inst.ID
-		wakeImmediately := !inst.Status.IsTerminal() && !inst.NextWakeAt.After(now)
-		return o.txMgr.RegisterAfterCommit(txCtx, func(context.Context) {
-			o.notifyWaiters(sagaID)
-			if wakeImmediately {
-				o.signalWakeup()
-			}
-		})
-	})
+	prepareCtx, cancelPrepare := recoveryTransactionContext(ctx, transactionTimeout)
+	batch, err := o.PrepareClaimedRPC(prepareCtx, claimed)
+	cancelPrepare()
+	if err != nil {
+		return err
+	}
+	if len(batch.Calls) == 0 {
+		return nil
+	}
+	outcomes := o.InvokePreparedRPC(ctx, batch)
+	// 调用取消或超时只说明结果待查证，仍须以独立、有界的短事务保存 UNKNOWN。
+	// 保留 Context 值用于归因；不启动新的远端调用，结果保存最多占用此事务预算。
+	if transactionTimeout <= 0 {
+		transactionTimeout = defaultRecoveryStepTimeout
+	}
+	resultCtx, cancelResult := context.WithTimeout(context.WithoutCancel(ctx), transactionTimeout)
+	defer cancelResult()
+	return errors.Join(o.ApplyRPCResults(resultCtx, claimed, outcomes), ctx.Err())
 }
 
 // ProcessDueOnce 抢占并推进一批到期未终结 Saga 实例，返回本轮处理的实例数。
 func (o *Orchestrator) ProcessDueOnce(ctx context.Context) (int, error) {
-	claimed, err := o.ClaimDue(ctx, o.cfg.ClaimBatchSize)
+	return o.processDueOnce(ctx, 0)
+}
+
+func (o *Orchestrator) processDueOnce(ctx context.Context, transactionTimeout time.Duration) (int, error) {
+	if o == nil {
+		return 0, ErrInvalidConfig
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	claimCtx, cancelClaim := recoveryTransactionContext(ctx, transactionTimeout)
+	claimed, err := o.ClaimDue(claimCtx, o.cfg.ClaimBatchSize)
+	cancelClaim()
 	if err != nil {
 		return 0, err
 	}
@@ -1094,7 +1201,7 @@ func (o *Orchestrator) ProcessDueOnce(ctx context.Context) (int, error) {
 		if ctx != nil && ctx.Err() != nil {
 			break
 		}
-		if err := o.AdvanceClaimed(ctx, item); err != nil {
+		if err := o.advanceClaimed(ctx, item, transactionTimeout); err != nil {
 			if errors.Is(err, ErrLeaseLost) {
 				continue
 			}
@@ -1215,15 +1322,25 @@ func (o *Orchestrator) progressForwardInTx(
 				continue
 			}
 
-			// 远端步骤：确定性构造输入、持久化 DISPATCHED 并将 FORWARD 命令原子写入 Outbox。
+			// 远端步骤：确定性构造输入并按传输类型准备派发（MESSAGE 同事务写 Outbox；RPC 固化待调用意图，在事务外调用）。
 			inputBytes, digest, err := buildStepInput(inst, spec, byName)
 			if err != nil {
 				return err
 			}
 			st.InputPayload = inputBytes
 			st.RequestDigest = digest
-			if err := o.dispatchRemoteForwardInTx(txCtx, txDB, inst, st, spec, PhaseForward, now); err != nil {
-				return err
+			if st.Transport == TransportRPC {
+				t := now
+				st.Status = StepDispatched
+				st.NextActionAt = &t
+				st.TimeoutAt = nil
+				if err := updateStepInTx(txDB, *st, now); err != nil {
+					return err
+				}
+			} else {
+				if err := o.dispatchRemoteForwardInTx(txCtx, txDB, inst, st, spec, PhaseForward, now); err != nil {
+					return err
+				}
 			}
 			byName[st.StepName] = *st
 			advanced = true
@@ -1384,7 +1501,7 @@ func (o *Orchestrator) handleDueForwardStepsInTx(
 			return nil
 		}
 		st := &steps[i]
-		if st.StepKind != StepKindRemote {
+		if st.StepKind != StepKindRemote || st.Transport != TransportMessage {
 			continue
 		}
 		if st.Status != StepDispatched && st.Status != StepUnknown {
@@ -1456,7 +1573,7 @@ func (o *Orchestrator) enterCompensationInTx(
 		}
 		spec := cw.byName[st.StepName]
 		if st.StepKind == StepKindRemote {
-			if err := o.dispatchRemoteCompensateInTx(txCtx, txDB, inst, st, spec, now); err != nil {
+			if err := o.startRemoteCompensationInTx(txCtx, txDB, inst, st, spec, now); err != nil {
 				return err
 			}
 		} else {
@@ -1495,7 +1612,7 @@ func (o *Orchestrator) advanceCompensationInTx(
 		}
 		spec := cw.byName[st.StepName]
 		if st.StepKind == StepKindRemote {
-			if err := o.dispatchRemoteCompensateInTx(txCtx, txDB, inst, st, spec, now); err != nil {
+			if err := o.startRemoteCompensationInTx(txCtx, txDB, inst, st, spec, now); err != nil {
 				return err
 			}
 		} else {
@@ -1624,7 +1741,10 @@ func (o *Orchestrator) handleDueCompensationStepsInTx(
 			continue
 		}
 
-		// 远端补偿到期重发或超限转 MANUAL_REQUIRED。
+		// 远端补偿到期重发（仅 MESSAGE；RPC 在 PrepareClaimedRPC 中准备并事务外调用）或超限转 MANUAL_REQUIRED。
+		if st.Transport != TransportMessage {
+			continue
+		}
 		if st.CompensateAttempts >= maxAttempts {
 			st.Status = StepCompensationFailed
 			st.ErrorCode = "COMPENSATION_RETRY_EXHAUSTED"
@@ -1645,6 +1765,24 @@ func (o *Orchestrator) handleDueCompensationStepsInTx(
 		}
 	}
 	return nil
+}
+
+func (o *Orchestrator) startRemoteCompensationInTx(
+	txCtx context.Context,
+	txDB *gorm.DB,
+	inst *Instance,
+	st *StepState,
+	spec StepSpec,
+	now time.Time,
+) error {
+	if st.Transport == TransportRPC {
+		t := now
+		st.Status = StepCompensating
+		st.NextActionAt = &t
+		st.TimeoutAt = nil
+		return updateStepInTx(txDB, *st, now)
+	}
+	return o.dispatchRemoteCompensateInTx(txCtx, txDB, inst, st, spec, now)
 }
 
 func (o *Orchestrator) dispatchRemoteForwardInTx(

@@ -36,6 +36,14 @@ func TestEmbeddedMigrationsMetadata(t *testing.T) {
 			t.Fatalf("expected migration 0003 to create table %s", table)
 		}
 	}
+	if len(list) < 4 || list[3].Version != 4 {
+		t.Fatalf("expected migration 0004 for saga transport decoupling, got %+v", list)
+	}
+	for _, token := range []string{"ADD COLUMN transport", "ADD COLUMN rpc_binding", "ADD COLUMN dispatch_token"} {
+		if !strings.Contains(list[3].SQL, token) {
+			t.Fatalf("expected migration 0004 to contain %q", token)
+		}
+	}
 
 	if _, err := migrations.Apply(context.Background(), nil); !errors.Is(err, migrations.ErrNilDB) {
 		t.Fatalf("Apply(nil) expected ErrNilDB, got %v", err)

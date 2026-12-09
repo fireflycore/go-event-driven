@@ -14,7 +14,9 @@ const (
 // RecoveryWorkerConfig 配置后台 Saga 恢复扫描器参数。
 type RecoveryWorkerConfig struct {
 	PollInterval time.Duration
-	StepTimeout  time.Duration
+	// StepTimeout 分别限制抢占、准备/本地推进及结果保存的数据库操作，
+	// 不限制整轮扫描或 RPC 调用；RPC 使用步骤 Timeout 并响应服务级 Context 取消。
+	StepTimeout time.Duration
 }
 
 // DefaultRecoveryWorkerConfig 返回默认的后台 Saga 恢复扫描器配置。
@@ -98,9 +100,7 @@ func (w *RecoveryWorker) ProcessOnce(ctx context.Context) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	stepCtx, cancel := context.WithTimeout(ctx, w.cfg.StepTimeout)
-	defer cancel()
-	return w.orchestrator.ProcessDueOnce(stepCtx)
+	return w.orchestrator.processDueOnce(ctx, w.cfg.StepTimeout)
 }
 
 // Run 实现与 adapter.Runnable 兼容的托管主循环，直到服务级 ctx 取消后优雅退出。
