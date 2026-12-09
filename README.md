@@ -1,16 +1,18 @@
 # go-event-driven
 
-Firefly 事件与消息驱动事务基础库。`v0.0.3` 提供 M1 快照路径核心包与 `go-micro` 适配实现：事件信封与描述注册（`event`）、显式 PostgreSQL 迁移（`migrations`）、事务 Outbox（`outbox.Store` / `Append` / `WakeupSignal`）、Polling Relay（`outbox.PGQueue` / `relay.Worker`）、受控 NATS JetStream 发布/消费绑定与滞后统计（`natsjs.Publisher` / `natsjs.PullConsumer`）、事务 Inbox 与消费运行器（`inbox.TransactionalProcessor` / `consumer.Runner`）、持久化失败预算与受控隔离恢复（`quarantine.PGStore` / `quarantine.Worker`），以及 `go-micro` 单向桥接与可观测性托管（`adapter`）。本版新增统一应用入口（`adapter.Application` / `Catalog`）与消息驱动 Saga 内核（`saga` 及增量迁移 `0003`），依赖 `gormx v1.0.7`，可独立构建。
+Firefly 事件与分布式事务基础库。`v0.0.4` 提供事件信封与描述注册（`event`）、显式 PostgreSQL 迁移（`migrations`）、事务 Outbox（`outbox.Store` / `Append` / `WakeupSignal`）、Polling Relay（`outbox.PGQueue` / `relay.Worker`）、受控 NATS JetStream 发布/消费绑定与滞后统计（`natsjs.Publisher` / `natsjs.PullConsumer`）、事务 Inbox 与消费运行器（`inbox.TransactionalProcessor` / `consumer.Runner`）、持久化失败预算与受控隔离恢复（`quarantine.PGStore` / `quarantine.Worker`）、统一应用入口（`adapter.Application` / `Catalog`），以及同时支持消息和 RPC 传输的持久化 Saga 内核（`saga` 及迁移 `0003` / `0004`）。
+
+`v0.0.4` 新增事务外 RPC Saga、纯 RPC 独立启用、混合传输流程及可信服务身份桥接；保留 `v0.0.3` 的消息 API、COMMAND/REPLY v1 和原迁移校验和。依赖维持 `gormx v1.0.7`，不需要本机 replace。
 
 ## 安装
 
-当前版本为 `v0.0.3`，首个版本为 `v0.0.1`。使用 Go 1.27.3 或更高版本：
+当前版本为 `v0.0.4`，首个版本为 `v0.0.1`。使用 Go 1.27.3 或更高版本：
 
 ```bash
-go get github.com/fireflycore/go-event-driven@v0.0.3
+go get github.com/fireflycore/go-event-driven@v0.0.4
 ```
 
-按需导入核心包；接入 `go-micro` 时，由组合根额外导入 `github.com/fireflycore/go-event-driven/adapter`。版本 `v0.0.3` 提供 SNAPSHOT + 本地事务路径和使用独立 COMMAND/REPLY 语义的消息驱动 Saga；其他消费语义仍按能力门控限制启用。
+按需导入核心包；接入 `go-micro` 时，由组合根额外导入 `github.com/fireflycore/go-event-driven/adapter`。支持 SNAPSHOT + 本地事务消费，以及使用消息或 RPC 传输的 Saga；其他消费语义仍按能力门控限制启用。
 
 ## 基础库边界
 
@@ -22,7 +24,7 @@ go get github.com/fireflycore/go-event-driven@v0.0.3
 - 事务 Outbox 与事务 Inbox 直接复用 `gormx/tx` 的活跃事务句柄与提交后回调能力，不另建事务 Context Key，不静默退回根连接，也不使用 GORM Hook 隐式发事件。
 - NATS 运行发布端与消费端均强制双向 TLS、角色用户名/密码与各自 `CustomInboxPrefix`，仅通过 `STREAM.INFO` / `CONSUMER.INFO` 核验预建对象，绝不自动创建或修改 Stream/Consumer。
 - 隔离与失败预算采用独立短事务持久化：隔离记录未提交成功前绝不 `Term/ACK`；同键异摘要拒绝覆盖；`quarantine.Worker` 仅续跑经受控命令审批进入 `RETRYING` 的任务，绝不循环自动重放所有 `QUARANTINED` 消息。
-- 本库不读取 Consul 凭证；运行时参数由组合根注入。基础库和同步运行时保持单向依赖边界；本版已提供消息驱动 Saga 内核，尚未实现 TCC、CDC、Redis、Kafka 或完整控制面 UI（调用 TCC 预留模型当前明确不支持）。
+- 本库不读取 Consul 凭证；运行时参数由组合根注入。基础库和同步运行时保持单向依赖边界；本版提供消息/RPC Saga，尚未实现 TCC、CDC、Redis、Kafka 或完整控制面 UI（调用 TCC 预留模型当前明确不支持）。
 
 ## 代码组织
 
@@ -33,9 +35,9 @@ go get github.com/fireflycore/go-event-driven@v0.0.3
 | `relay/`、`consumer/` | 后台调度、投递处理与恢复接入 |
 | `quarantine/` | 失败预算、查询、审批命令与租约恢复存储 |
 | `natsjs/` | 连接配置、预建绑定、传输投递与消费统计 |
-| `saga/` | 消息驱动 Saga 内核：版本化 DAG 流程、COMMAND/REPLY 协议、持久化编排器、参与方步骤仲裁与后台恢复 Worker |
-| `adapter/` | 应用级 Application/Catalog（统一普通事件与 Saga 装配）、go-micro 身份桥接、Trace、Metrics、Runtime |
-| `migrations/` | 嵌入 SQL 与显式迁移核验（`0001` M1 基建、`0002` 隔离重放目标、`0003` Saga 三表） |
+| `saga/` | 传输中立 Saga 内核：版本化 DAG 流程、共享协议与摘要、持久化编排器（支持 `MESSAGE` 与事务外 `RPC` 传输）、参与方单行步骤仲裁与后台恢复 Worker |
+| `adapter/` | 应用级 Application/Catalog（统一普通事件、消息 Saga 与独立纯 RPC 事务装配）、go-micro 身份/RPC 桥接、Trace、Metrics、Runtime |
+| `migrations/` | 嵌入 SQL 与显式迁移核验（`0001` M1 基建、`0002` 隔离重放目标、`0003` Saga 三表、`0004` Saga 传输字段与约束） |
 | `internal/testutil/eventtest/` | 集成测试公用 PG/NATS 环境读取和连接；仅 `integration` 构建启用 |
 
 文件按处理职责分开：`consumer/runner.go` 负责装配和拉取循环，`process.go` 处理单条投递，`replay.go` 执行受控重放，`failure.go` 决定失败处置；配置与路由分别放在 `config.go`、`binding.go`。隔离存储入口为 `quarantine/store.go`，SQL 按 `intake.go`、`query.go`、`command.go`、`recovery.go` 组织，行解码收在 `record_codec.go`。
@@ -43,6 +45,15 @@ go get github.com/fireflycore/go-event-driven@v0.0.3
 `adapter` 内的可信身份、Outbox 包装、运行时、预检、指标采集分别有独立文件。应用通过 Application/Catalog 统一接入；各服务自己的 `internal/event/` 保存注册、出入站消息、发布器和消费方法，以消息字段和版本兼容，不引用兄弟业务仓库的 Go 契约模块。消息在事件适配层转换为本服务业务模型，事务与业务操作在 `biz` 编排、SQL 在 `data` 实现。
 
 `v0.0.2` 按职责拆分内部文件并统一远程集成测试支持，保留 `v0.0.1` 的全部公开 API、包路径和生产处理逻辑；升级无需修改调用代码或执行新的 SQL 迁移。
+
+## 从 v0.0.3 升级到 v0.0.4
+
+- 部署前通过受控迁移流程显式应用 `0004_saga_transport.sql`，再执行迁移预检；消息模式和纯 RPC 模式都使用这一完整迁移集。启动构造不会自动执行 DDL，`0001` / `0002` / `0003` 校验和保持不变。
+- 旧消息构造函数、注册方法和 COMMAND/REPLY v1 保持兼容；未声明 Transport 的远端步骤仍按 MESSAGE 执行。已有在途流程保留原版本和绑定，切换 RPC 须使用新的 WorkflowVersion。
+- 纯 RPC 事务通过 `Transactions.Enabled=true`、`Enabled=false` 独立启用，登记 RPCBinding 和预期服务身份；无需 NATS URL、事件描述符、订阅组或 Outbox 实例。
+- RPC 步骤必须填写有效 `ExpectedSourceAppID`，客户端从可信传输认证提供非空 `VerifiedPeerAppID`；服务端从已验证上下文取得调用者身份。
+- `RecoveryWorkerConfig.StepTimeout` / `SagaConfig.RecoveryStepTimeout` 分别限制每次数据库操作，RPC 使用自身步骤期限；批次排队及调用期间持续续租，取消结果有界保存。公开手工推进入口仍沿用调用方 Context 期限。
+- 依赖仍为正式 `gormx v1.0.7`，没有新增或升级模块依赖；TCC 不在本版范围。
 
 ## 从 v0.0.2 升级
 
@@ -65,7 +76,7 @@ catalog, err := adapter.NewCatalog(
 
 同一组共用一个预建 Consumer，按 `event_type` 分发给相应方法；同一消费职责可以处理多种事件。每组的 `ApplicationConfig.Subscriptions[group].Sources` 逐事件声明可信生产者；订阅组和注册方法须完整匹配，缺少来源或重复 durable 绑定时启动装配失败。需要独立消费进度或吞吐时使用另一个组，不复制运行时。单个组内同一事件只能绑定一个方法，需要多个独立处理职责时分别注册到不同组，并分别使用稳定的消费 scope。
 
-当前 `Application` 统一支持普通 `SNAPSHOT` 事件与消息驱动 `Saga`（使用独立 `COMMAND` / `REPLY` 语义，禁止伪装成 `SNAPSHOT`）：普通订阅继续受原有能力门控且不自动成为事务参与者；事务流程通过 `adapter.RegisterSagaWorkflow` 与 `adapter.RegisterSagaParticipant` 显式声明，共享同一连接、Outbox/Relay、Consumer Runner、隔离恢复、指标（新增 `saga_manual_required_count`）与生命周期。TCC 当前明确不支持，留待后续在同库扩展。同应用多事件分发见 [多事件远程测试](adapter/application_integration_test.go)，普通事件与 Saga 统一接入见 [统一应用 Saga 远程测试](adapter/application_saga_integration_test.go)。
+`Application` 统一支持普通 `SNAPSHOT` 事件与消息/RPC `Saga`：普通订阅不自动成为事务参与者；消息流程通过 `adapter.RegisterSagaWorkflow` / `adapter.RegisterSagaParticipant` 声明，使用独立 COMMAND / REPLY 语义。纯 RPC 流程通过 `RegisterRPCWorkflow` / `BindRPCInvoker` / `RegisterRPCParticipant` 登记。必要连接、Outbox/Relay、Consumer、隔离恢复、指标和生命周期按声明装配。TCC 当前不支持。同应用多事件分发见 [多事件远程测试](adapter/application_integration_test.go)，事件与消息 Saga 共存见 [统一应用 Saga 远程测试](adapter/application_saga_integration_test.go)，RPC 独立启用及混合模式见 [应用 RPC 远程测试](adapter/application_rpc_integration_test.go)。
 
 ## 消息驱动 Saga 接入
 
@@ -139,7 +150,52 @@ inst, err := application.Saga().StartAndWait(reqCtx, saga.StartRequest{
 })
 ```
 
-完整故障与并行验证用例见 [Saga 故障矩阵远程测试](saga/integration_test.go) 与 [Saga 单元测试](saga/saga_test.go)。
+完整故障与并行验证用例见 [Saga 消息故障矩阵远程测试](saga/integration_test.go)、[Saga RPC 故障矩阵远程测试](saga/rpc_integration_test.go) 与 [Saga 单元测试](saga/saga_test.go)。
+
+### RPC 传输 Saga 与独立纯 RPC 应用
+
+同一 `saga` 状态机、DAG、参与方仲裁与恢复内核现同时支持 `MESSAGE`（默认，兼容 `v0.0.3`）与 `RPC` 两种远端步骤传输：
+
+- **独立启停与零 Broker 依赖**：在 `adapter.ApplicationConfig` 中设置 `Enabled: false` 且 `Transactions: &adapter.TransactionConfig{Enabled: true}` 即可独立启用纯 RPC 事务，不要求 `URL`、`CertDir`、NATS 连接、事件描述符、订阅组或 Outbox；同时启用 `Enabled: true` 与 `Transactions.Enabled: true` 时，可在同一 `Application` 中混用普通事件与 RPC/消息 Saga。
+- **增量迁移 `0004_saga_transport.sql`**：在 `sys_saga_step` 新增 `transport`、`rpc_binding`、`dispatch_token` 三列，自动把历史 `REMOTE` 步骤回填为 `transport = 'MESSAGE'`，不修改 `0001`–`0003` 校验和。禁止在同一 `(workflow_name, workflow_version)` 上直接把在途 `MESSAGE` 实例切换为 `RPC`（运行期校验返回 `saga.ErrWorkflowTransportMismatch`），切换传输必须升级 `workflow_version`。
+- **事务外调用与物理提交边界**：编排器严格按「事务 A 准备（CAS + `dispatch_token++` + 释放 DB 锁）→ 事务外有界并发 RPC（`MaxRPCConcurrency` + 独立短事务租约续期）→ 事务 B 核验并落盘（`claim_token` + `dispatch_token` 双重 Fencing）」推进；参与方 `HandleRPC` 拒绝在已有活跃 DB 事务内调用（返回 `inbox.ErrActiveTransaction`），且仅在本地动作与 `sys_saga_participant_step` 物理提交成功后返回结果。
+- **恢复预算和租约**：`RecoveryWorkerConfig.StepTimeout` / `SagaConfig.RecoveryStepTimeout` 分别限制每次抢占、准备/本地推进和结果保存的数据库操作（默认 15 秒），不限制整轮扫描；RPC 取得并发槽位后按步骤 `Timeout`（默认 30 秒）计时，并响应服务级 Context 取消。整个批次在排队和调用期间持续续租，单条调用很短也不会跳过续租。调用取消后，结果使用独立、有时限的短事务保存为待查证；若保存失败，则由持久化意图在重启后恢复。
+- **派发尝试**：准备事务在网络调用前原子增加尝试次数及 `dispatch_token`，计数表示持久化的派发意图。排队本身不再增加次数；进程停止或崩溃后无法证明意图是否已发送，按 UNKNOWN 查证或同键重试。持有租约时不会仅因准备时保存的恢复唤醒时间到期而接管正常排队批次。
+- **传输层可信认证**：RPC 步骤登记必须填写有效的 `ExpectedSourceAppID`；客户端 `saga.RPCInvoker` 必须从已验证传输认证（如 mTLS 对端证书 CN）填充 `InvocationResult.VerifiedPeerAppID`（标记 `json:"-"`，禁止信任响应体自报字段）。结果入口始终拒绝空身份或不匹配身份，消息路径保留原有可选字段及订阅来源约束。服务端接入既有 `go-micro` RPC 服务时，优先使用 `adapter.HandleRPCParticipantFromServiceContext`，从已验签 `service.Context` 提取 `InvokeAppId` 与可选租户并校验 `ServiceAppId`。
+
+```go
+// 1. 纯 RPC 发起方应用（不配置 NATS URL / CertDir / Outbox）
+invoker, _ := adapter.WrapRPCInvoker(myMTLSStockInvoker)
+catalog, _ := adapter.NewCatalog(
+    adapter.RegisterRPCWorkflow(saga.Workflow{
+        Name: "order.reserve", Version: 1,
+        Steps: []saga.StepSpec{
+            {Name: "create_order", Kind: saga.StepKindLocal, LocalExecute: execOrder, LocalCompensate: compOrder},
+            {
+                Name: "reserve_stock", Kind: saga.StepKindRemote, Transport: saga.TransportRPC,
+                DependsOn: []string{"create_order"}, Participant: "stock_service",
+                ExpectedSourceAppID: "stock_service", RPCBinding: "rpc.stock.reserve",
+            },
+        },
+    }),
+    adapter.BindRPCInvoker("rpc.stock.reserve", invoker),
+)
+appRuntime, _ := adapter.NewApplication(adapter.ApplicationConfig{
+    Enabled:      false, // 不启用事件/NATS
+    Transactions: &adapter.TransactionConfig{Enabled: true},
+    Saga:         &adapter.SagaConfig{MaxRPCConcurrency: 8},
+}, appCfg, txManager, catalog, serverLogger)
+
+// 2. 参与方在既有 go-micro RPC Handler 中桥接（无需 NATS/Outbox）
+reply, err := adapter.HandleRPCParticipantFromServiceContext(
+    ctx,
+    participantApp.SagaParticipant("stock.rpc_participant"),
+    appCfg.Id,
+    cmd,
+)
+```
+
+完整纯 RPC 无 NATS 与混合模式远程验证见 [应用 RPC 与混合模式集成测试](adapter/application_rpc_integration_test.go)。默认慢调用、逐操作预算、超时查证、排队续租、服务停止/重启及身份核验见 [RPC 正式回归](saga/rpc_regression_integration_test.go)。
 
 ```go
 application, err := adapter.NewApplication(
@@ -199,9 +255,11 @@ command, err := qStore.RequestRedrive(ctx, quarantine.RedriveRequest{
 - **持久化失败预算、隔离与受控恢复（`quarantine`）**：
   - `quarantine.NewPGStore`（`CheckTakeover`、`RecordBusinessFailure`、`QuarantineImmediately`、`ResolveRetryPendingInTx`、`GetByID`、`List`、`ListCommands`、`RequestRedrive`、`MarkResolvedByAudit`、`ClaimRetryingBatch`、`RenewRetryingLease`、`MarkRedriveSucceeded`、`MarkRedriveFailed`、`CountOpen`）。
   - `quarantine.NewWorker`（`Run`、`ProcessOnce`，配合 `runner.ReplayQuarantined` 沿用原 `consumer_scope` 与原 `event_id` 受控重放）。
-- **消息驱动 Saga（`saga`）**：`Workflow`、`StepSpec`、`StepOutput`、`Rejected`、`Reject` / `Unknown` / `FailCompensation`、`CommandMessage` / `ReplyMessage`、`Orchestrator`（`NewOrchestrator`、`RegisterWorkflow`、`Start`、`Wait`、`StartAndWait`、`Get`、`GetByOperationID`、`GetByIdempotencyKey`、`HandleReply`、`ClaimDue`、`AdvanceClaimed`、`ProcessDueOnce`、`CountByStatus`、`CountManualRequired`）、`Participant`（`NewParticipant`、`RegisterStep`、`HandleCommand`、`GetStepRecord`）、`RecoveryWorker`（`NewRecoveryWorker`、`ProcessOnce`、`Run`）。
+- **Saga 内核（`saga`）**：
+  - 公共与消息兼容：`Workflow`、`StepSpec`、`StepOutput`、`Rejected`、`Reject` / `Unknown` / `FailCompensation`、`CommandMessage` / `ReplyMessage`、`Orchestrator`（`NewOrchestrator`、`RegisterWorkflow`、`Start`、`Wait`、`StartAndWait`、`Get`、`GetByOperationID`、`GetByIdempotencyKey`、`HandleReply`、`ClaimDue`、`AdvanceClaimed`、`ProcessDueOnce`、`CountByStatus`、`CountManualRequired`）、`Participant`（`NewParticipant`、`RegisterStep`、`HandleCommand`、`GetStepRecord`）、`RecoveryWorker`（`NewRecoveryWorker`、`ProcessOnce`、`Run`）。
+  - RPC 传输扩展：`StepTransport`（`TransportMessage` / `TransportRPC`）、`Invocation`、`InvocationResult`、`RPCInvoker` / `RPCInvokerFunc`、`RPCRequest`、`ValidateRPCCommand`、`NewStepOrchestrator`（`WithOutbox`、`WithRPCInvoker`、`WithMaxRPCConcurrency`、`RegisterRPCInvoker`、`RenewLease`、`PrepareClaimedRPC`、`InvokePreparedRPC`、`ApplyRPCResults`）、`NewStepParticipant`（`WithParticipantOutbox`、`RPCParticipantStep`、`RegisterRPCStep`、`HandleRPC`）、`ErrMissingRPCBinding` / `ErrWorkflowTransportMismatch` / `ErrUntrustedCaller`。
 - **`go-micro` 桥接与可观测性（`adapter`）**：
-  - 统一应用入口：`Catalog`（`NewCatalog`、`Publish`、`Subscribe`、`RegisterSagaWorkflow`、`RegisterSagaParticipant`）、`Application`（`NewApplication`、`Append`、`Saga`、`SagaParticipant`、`Run`、`Stop`、`Ready`、`Status`）。
+  - 统一应用入口：`Catalog`（`NewCatalog`、`Publish`、`Subscribe`、`RegisterSagaWorkflow`、`RegisterSagaParticipant`、`RegisterRPCWorkflow`、`BindRPCInvoker`、`RegisterRPCParticipant`）、`Application`（`NewApplication`、`Append`、`Saga`、`SagaParticipant`、`Run`、`Stop`、`Ready`、`Status`）、`ApplicationConfig.Transactions`（`TransactionConfig`）与 `SagaConfig.MaxRPCConcurrency`；RPC 桥接：`WrapRPCInvoker`、`HandleRPCParticipantFromServiceContext`。
   - 部署身份与可信归因：`ProducerIdentityFromAppConfig`、`VerifyServiceAppMatch`、`AttributionFromContext`、`AppendOptionFromContext`、`NewOutboxAdapter`（透明包装 `outbox.Outbox`，提取 `InvokeAppId` / `UserContext.UserId` 与活动 Span，绝不复制 `Session`、Token 或签名串）。
   - 异步链路追踪：`SpanContextFromEnvelope`、`SpanLinkFromEnvelope`、`WrapTransactionalHandler`（新建独立根 Consumer Span + 生产者 Span Link，同时完整保留 `txCtx` 中的 `gormx/tx` 事务句柄）。
   - M1 指标与日志 Hooks：`NewMetrics`、`NewPGInboxStatusCounter`（暴露 `outbox_pending_count`、`outbox_dead_count`、`consumer_lag`、`consumer_oldest_unacked_age`、`consumer_retention_headroom`、`inbox_unknown_count`、`quarantine_open_count` 及运行期计数器）、`NewRelayHooks`、`NewConsumerHooks`、`NewQuarantineWorkerHooks`。
