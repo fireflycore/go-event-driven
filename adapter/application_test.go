@@ -9,6 +9,7 @@ import (
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/go-event-driven/saga"
+	"github.com/fireflycore/go-micro/service"
 )
 
 func applicationTestDescriptor(name string) event.EventDescriptor {
@@ -365,5 +366,158 @@ func TestApplicationCatalogSagaAndEventUnifiedDeclarations(t *testing.T) {
 	}
 	if err := cfg.validate(catalog, event.ProducerIdentity{Env: "test", ServiceAppID: "initiator_app"}); err != nil {
 		t.Fatalf("unified config validate failed: %v", err)
+	}
+}
+
+func TestApplicationRPCConfigMatrixAndServiceContextBridge(t *testing.T) {
+	snapshotDesc := applicationTestDescriptor("updated")
+	noopHandler := func(context.Context, *event.Envelope) error { return nil }
+	noopInvoker := saga.RPCInvokerFunc(func(context.Context, saga.Invocation) (saga.InvocationResult, error) {
+		return saga.InvocationResult{}, nil
+	})
+	rpcWF := saga.Workflow{
+		Name:    "example.pure_rpc",
+		Version: 1,
+		Steps: []saga.StepSpec{
+			{
+				Name: "A",
+				LocalExecute: func(context.Context, saga.LocalStepRequest) (saga.StepOutput, error) {
+					return saga.StepOutput{Ownership: saga.OwnershipCreated, ResourceVersion: 1}, nil
+				},
+				LocalCompensate: func(context.Context, saga.LocalCompensateRequest) error { return nil },
+			},
+			{
+				Name:                "B",
+				DependsOn:           []string{"A"},
+				Participant:         "inventory.reserve",
+				ExpectedSourceAppID: "inventory_service",
+				Transport:           saga.TransportRPC,
+				RPCBinding:          "inventory.v1",
+			},
+		},
+	}
+	rpcPartStep := saga.RPCParticipantStep{
+		WorkflowName:    rpcWF.Name,
+		WorkflowVersion: rpcWF.Version,
+		StepName:        "B",
+		Participant:     "inventory.reserve",
+		AllowedCallers:  []string{"order_service"},
+		Execute: func(context.Context, saga.ExecuteRequest) (saga.StepOutput, error) {
+			return saga.StepOutput{Ownership: saga.OwnershipCreated, ResourceVersion: 1}, nil
+		},
+		Compensate: func(context.Context, saga.CompensateRequest) error { return nil },
+	}
+	identity := event.ProducerIdentity{Env: "test", ServiceAppID: "order_service"}
+
+	// 1. 纯 RPC 配置：事件关闭、事务开启，无 URL/CertDir/Publisher/Subscriptions 校验通过。
+	pureRPCCatalog, err := NewCatalog(
+		RegisterRPCWorkflow(rpcWF),
+		BindRPCInvoker("inventory.v1", noopInvoker),
+		RegisterRPCParticipant("inventory.participant", rpcPartStep),
+	)
+	if err != nil {
+		t.Fatalf("pure RPC catalog failed: %v", err)
+	}
+	pureRPCCfg := ApplicationConfig{
+		Enabled:      false,
+		Transactions: &TransactionConfig{Enabled: true},
+	}
+	if err := pureRPCCfg.validate(pureRPCCatalog, identity); err != nil {
+		t.Fatalf("pure RPC config should validate without broker settings: %v", err)
+	}
+
+	// 2. 缺少 RPCBinding 必须在装配校验期拒绝。
+	missingBindingCatalog, err := NewCatalog(RegisterRPCWorkflow(rpcWF))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pureRPCCfg.validate(missingBindingCatalog, identity); !errors.Is(err, saga.ErrMissingRPCBinding) {
+		t.Fatalf("expected ErrMissingRPCBinding, got %v", err)
+	}
+	missingSourceWF := rpcWF
+	missingSourceWF.Steps = append([]saga.StepSpec(nil), rpcWF.Steps...)
+	missingSourceWF.Steps[1].ExpectedSourceAppID = ""
+	if _, err := NewCatalog(RegisterRPCWorkflow(missingSourceWF), BindRPCInvoker("inventory.v1", noopInvoker)); !errors.Is(err, saga.ErrInvalidStep) {
+		t.Fatalf("RPC catalog must reject missing expected service identity: %v", err)
+	}
+
+	// 3. 显式关闭事务但 Catalog 含事务声明 -> 拒绝配置冲突。
+	txDisabledCfg := ApplicationConfig{
+		Enabled:      true,
+		URL:          "tls://remote.example:4222",
+		CertDir:      "certs",
+		Publisher:    &PublishConfig{Stream: "EVENTS"},
+		Transactions: &TransactionConfig{Enabled: false},
+	}
+	hybridCatalog, err := NewCatalog(
+		Publish(snapshotDesc),
+		RegisterRPCWorkflow(rpcWF),
+		BindRPCInvoker("inventory.v1", noopInvoker),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := txDisabledCfg.validate(hybridCatalog, identity); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected conflict error when transactions disabled with saga declarations, got %v", err)
+	}
+
+	// 4. 事件关闭、事务开启，但 Catalog 含普通事件 -> 拒绝配置冲突。
+	if err := pureRPCCfg.validate(hybridCatalog, identity); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected conflict error when events disabled with ordinary publication, got %v", err)
+	}
+
+	// 5. 事件与事务同时开启（RPC + 普通事件共存）校验通过。
+	bothEnabledCfg := ApplicationConfig{
+		Enabled:      true,
+		URL:          "tls://remote.example:4222",
+		CertDir:      "certs",
+		Publisher:    &PublishConfig{Stream: "EVENTS"},
+		Transactions: &TransactionConfig{Enabled: true},
+		Subscriptions: map[string]SubscriptionConfig{
+			"projections": {
+				Stream:   "EVENTS",
+				Consumer: "AUDIT",
+				Sources:  map[string][]string{snapshotDesc.EventType: {"order_service"}},
+			},
+		},
+	}
+	coexistCatalog, err := NewCatalog(
+		Publish(snapshotDesc),
+		Subscribe("projections", "order.audit", snapshotDesc, noopHandler),
+		RegisterRPCWorkflow(rpcWF),
+		BindRPCInvoker("inventory.v1", noopInvoker),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bothEnabledCfg.validate(coexistCatalog, identity); err != nil {
+		t.Fatalf("coexisting events + RPC saga config should validate: %v", err)
+	}
+
+	// 6. RegisterRPCWorkflow 拒绝 MESSAGE 传输步骤。
+	msgWF := saga.Workflow{
+		Name:    "example.msg_only",
+		Version: 1,
+		Steps: []saga.StepSpec{{
+			Name:             "B",
+			Participant:      "svc_b",
+			CommandEventType: "example.saga.b_cmd.v1",
+			ReplyEventType:   "example.saga.b_reply.v1",
+		}},
+	}
+	if _, err := NewCatalog(RegisterRPCWorkflow(msgWF)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("RegisterRPCWorkflow must reject MESSAGE step, got %v", err)
+	}
+
+	// 7. go-micro service.Context 桥接缺少认证身份或 ServiceAppId 不匹配时必须拒绝。
+	if _, err := HandleRPCParticipantFromServiceContext(context.Background(), &saga.Participant{}, "inventory_service", saga.CommandMessage{}); !errors.Is(err, saga.ErrUntrustedCaller) {
+		t.Fatalf("expected ErrUntrustedCaller without service.Context, got %v", err)
+	}
+	mismatchCtx := service.WithContext(context.Background(), &service.Context{
+		ServiceAppId: "wrong_service",
+		InvokeAppId:  "order_service",
+	})
+	if _, err := HandleRPCParticipantFromServiceContext(mismatchCtx, &saga.Participant{}, "inventory_service", saga.CommandMessage{}); !errors.Is(err, ErrServiceAppMismatch) {
+		t.Fatalf("expected ErrServiceAppMismatch, got %v", err)
 	}
 }

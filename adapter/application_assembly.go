@@ -14,9 +14,15 @@ import (
 	"github.com/fireflycore/go-event-driven/saga"
 	"github.com/fireflycore/go-micro/logger"
 	"github.com/fireflycore/gormx/tx"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"go.uber.org/zap"
 )
+
+// natsConnectFn 默认调用 natsjs.Connect；仅在测试中可替换为探针，用于证明纯 RPC 模式绝不触发 NATS 连接。
+var natsConnectFn = func(cfg natsjs.ClientConfig) (*nats.Conn, jetstream.JetStream, error) {
+	return natsjs.Connect(cfg)
+}
 
 func (a *Application) assemble(config ApplicationConfig, identity event.ProducerIdentity, manager *tx.Manager, catalog *Catalog, log *logger.ServerLogger, extra []RuntimeOption) (retErr error) {
 	db, err := manager.DB(context.Background())
@@ -47,7 +53,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		if err != nil {
 			return nil, err
 		}
-		connection, js, err := natsjs.Connect(clientConfig)
+		connection, js, err := natsConnectFn(clientConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -105,11 +111,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 			return err
 		}
 	}
-	if len(catalog.sagaWorkflows) > 0 {
-		sagaOutbox := a.outbox
-		if sagaOutbox == nil {
-			sagaOutbox = disabledSagaOutbox{}
-		}
+	if config.transactionsEnabled() && len(catalog.sagaWorkflows) > 0 {
 		orchCfg := saga.DefaultOrchestratorConfig(identity.ServiceAppID)
 		if config.Saga != nil {
 			if config.Saga.DefaultStepTimeout > 0 {
@@ -130,8 +132,18 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 			if config.Saga.WaitPollInterval > 0 {
 				orchCfg.WaitPollInterval = config.Saga.WaitPollInterval
 			}
+			if config.Saga.MaxRPCConcurrency > 0 {
+				orchCfg.MaxRPCConcurrency = config.Saga.MaxRPCConcurrency
+			}
 		}
-		orchestrator, err := saga.NewOrchestrator(manager, sagaOutbox, orchCfg)
+		orchOpts := make([]saga.OrchestratorOption, 0, len(catalog.rpcInvokers)+1)
+		if a.outbox != nil {
+			orchOpts = append(orchOpts, saga.WithOutbox(a.outbox))
+		}
+		for binding, invoker := range catalog.rpcInvokers {
+			orchOpts = append(orchOpts, saga.WithRPCInvoker(binding, invoker))
+		}
+		orchestrator, err := saga.NewStepOrchestrator(manager, orchCfg, orchOpts...)
 		if err != nil {
 			return err
 		}
@@ -143,21 +155,41 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		a.sagaOrchestrator = orchestrator
 		metricsConfig.SagaManualRequired = orchestrator
 	}
-	if len(catalog.sagaParticipants) > 0 {
-		if a.outbox == nil {
-			return fmt.Errorf("%w: saga participant requires publisher configuration to emit replies", ErrInvalidConfig)
-		}
+	if config.transactionsEnabled() && (len(catalog.sagaParticipants) > 0 || len(catalog.sagaRPCParticipants) > 0) {
 		a.sagaParticipants = make(map[string]*saga.Participant)
+		ensureParticipant := func(scope string, requireOutbox bool) (*saga.Participant, error) {
+			if requireOutbox && a.outbox == nil {
+				return nil, fmt.Errorf("%w: message saga participant requires publisher configuration to emit replies", ErrInvalidConfig)
+			}
+			if existing, ok := a.sagaParticipants[scope]; ok {
+				return existing, nil
+			}
+			var pOpts []saga.ParticipantOption
+			if a.outbox != nil {
+				pOpts = append(pOpts, saga.WithParticipantOutbox(a.outbox))
+			}
+			p, err := saga.NewStepParticipant(manager, scope, pOpts...)
+			if err != nil {
+				return nil, err
+			}
+			a.sagaParticipants[scope] = p
+			return p, nil
+		}
 		for _, decl := range catalog.sagaParticipants {
-			participant, exists := a.sagaParticipants[decl.scope]
-			if !exists {
-				participant, err = saga.NewParticipant(manager, a.outbox, decl.scope)
-				if err != nil {
-					return err
-				}
-				a.sagaParticipants[decl.scope] = participant
+			participant, err := ensureParticipant(decl.scope, true)
+			if err != nil {
+				return err
 			}
 			if err := participant.RegisterStep(decl.step); err != nil {
+				return err
+			}
+		}
+		for _, decl := range catalog.sagaRPCParticipants {
+			participant, err := ensureParticipant(decl.scope, false)
+			if err != nil {
+				return err
+			}
+			if err := participant.RegisterRPCStep(decl.step); err != nil {
 				return err
 			}
 		}
@@ -278,10 +310,4 @@ func replayByScope(replayers map[string]quarantine.Replayer) quarantine.Replayer
 		}
 		return replay(ctx, record)
 	}
-}
-
-type disabledSagaOutbox struct{}
-
-func (disabledSagaOutbox) Append(context.Context, string, []byte, ...outbox.AppendOption) error {
-	return fmt.Errorf("%w: application publisher is disabled", ErrInvalidConfig)
 }

@@ -31,11 +31,12 @@ type ApplicationStatus struct {
 	Metrics MetricsSnapshot `json:"metrics"`
 }
 
-// NewApplication 根据应用身份、同库事务管理器和集中注册表装配事件能力。
+// NewApplication 根据应用身份、同库事务管理器和集中注册表按需装配事件与分布式事务能力。
+// 纯 RPC 事务（Enabled=false 且 Transactions.Enabled=true）不要求 Broker 配置、连接或 Outbox。
 // 构造不迁移数据库，不创建或修改 Broker 资源；启动前统一只读预检。
 func NewApplication(config ApplicationConfig, appConfig *app.Config, manager *tx.Manager, catalog *Catalog, log *logger.ServerLogger, options ...RuntimeOption) (*Application, error) {
 	a := &Application{}
-	if !config.Enabled {
+	if !config.anyEnabled() {
 		return a, nil
 	}
 	identity, err := ProducerIdentityFromAppConfig(appConfig)

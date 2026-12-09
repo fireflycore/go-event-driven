@@ -8,16 +8,25 @@ import (
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/natsjs"
+	"github.com/fireflycore/go-event-driven/saga"
 )
 
-// ApplicationConfig 是每个应用唯一的事件与消息驱动事务配置，身份和环境沿用应用部署配置。
+// ApplicationConfig 是每个应用唯一的事件与分布式事务配置，身份和环境沿用应用部署配置。
+// Enabled 控制事件/消息 Broker 能力；Transactions 可独立控制分布式事务开关（未指定时沿用 Enabled 保持 v0.0.3 兼容）。
 type ApplicationConfig struct {
 	Enabled       bool                          `json:"enabled"`
 	URL           string                        `json:"url"`
 	CertDir       string                        `json:"cert_dir"`
 	Publisher     *PublishConfig                `json:"publisher,omitempty"`
 	Subscriptions map[string]SubscriptionConfig `json:"subscriptions,omitempty"`
+	Transactions  *TransactionConfig            `json:"transactions,omitempty"`
 	Saga          *SagaConfig                   `json:"saga,omitempty"`
+}
+
+// TransactionConfig 独立控制分布式事务（Saga）开关。
+// 当 ApplicationConfig.Enabled == false 且 Transactions.Enabled == true 时，仅启用纯本地/RPC 事务，不建立任何 NATS 连接。
+type TransactionConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // SagaConfig 配置嵌入应用的持久化 Saga 编排与后台恢复参数（零值采用安全默认值）。
@@ -29,7 +38,9 @@ type SagaConfig struct {
 	DefaultMaxCompensateAttempts int           `json:"default_max_compensate_attempts,omitempty"`
 	WaitPollInterval             time.Duration `json:"wait_poll_interval,omitempty"`
 	RecoveryPollInterval         time.Duration `json:"recovery_poll_interval,omitempty"`
-	RecoveryStepTimeout          time.Duration `json:"recovery_step_timeout,omitempty"`
+	// RecoveryStepTimeout 分别限制每次数据库操作，不覆盖 RPC 步骤期限或整轮扫描。
+	RecoveryStepTimeout time.Duration `json:"recovery_step_timeout,omitempty"`
+	MaxRPCConcurrency   int           `json:"max_rpc_concurrency,omitempty"`
 }
 
 // PublishConfig 对本应用所有发布事件共用一个 Outbox 和 Relay。
@@ -48,6 +59,22 @@ type SubscriptionConfig struct {
 	IntakeScope string              `json:"intake_scope,omitempty"`
 }
 
+func (c ApplicationConfig) eventsEnabled() bool {
+	return c.Enabled
+}
+
+func (c ApplicationConfig) transactionsEnabled() bool {
+	if c.Transactions != nil {
+		return c.Transactions.Enabled
+	}
+	// 未显式提供 Transactions 配置时沿用 v0.0.3 行为。
+	return c.Enabled
+}
+
+func (c ApplicationConfig) anyEnabled() bool {
+	return c.eventsEnabled() || c.transactionsEnabled()
+}
+
 func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIdentity) error {
 	if err := identity.Validate(); err != nil {
 		return err
@@ -55,13 +82,37 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 	if catalog == nil {
 		return fmt.Errorf("%w: event catalog is required", ErrInvalidConfig)
 	}
+	eventsOn := c.eventsEnabled()
+	txOn := c.transactionsEnabled()
+
+	hasBrokerDecls := len(catalog.publications) > 0 || len(catalog.groups) > 0
+	hasTxDecls := len(catalog.sagaWorkflows) > 0 ||
+		len(catalog.sagaParticipants) > 0 ||
+		len(catalog.sagaRPCParticipants) > 0 ||
+		len(catalog.rpcInvokers) > 0
+
+	if !txOn && hasTxDecls {
+		return fmt.Errorf("%w: catalog contains saga declarations while transactions are explicitly disabled", ErrInvalidConfig)
+	}
+
+	// 纯 RPC 事务模式：事件能力关闭时，拒绝任何普通事件、MESSAGE 步骤或 Broker 配置，不要求 URL/CertDir。
+	if !eventsOn {
+		if hasBrokerDecls || c.Publisher != nil || len(c.Subscriptions) > 0 {
+			return fmt.Errorf("%w: event/message declarations or broker configuration require events enabled", ErrInvalidConfig)
+		}
+		if !hasTxDecls {
+			return fmt.Errorf("%w: enabled transactions requires a saga workflow or participant", ErrInvalidConfig)
+		}
+		return c.validateRPCBindings(catalog)
+	}
+
 	if c.URL == "" || c.CertDir == "" {
 		return fmt.Errorf("%w: events requires url/cert_dir", ErrInvalidConfig)
 	}
 	if (c.Publisher != nil) != (len(catalog.publications) > 0) {
 		return fmt.Errorf("%w: publisher configuration must match publication declarations", ErrInvalidConfig)
 	}
-	if c.Publisher == nil && len(catalog.groups) == 0 && len(catalog.sagaWorkflows) == 0 {
+	if !hasBrokerDecls && !hasTxDecls {
 		return fmt.Errorf("%w: enabled events requires a publication, subscription, or saga workflow", ErrInvalidConfig)
 	}
 	if c.Publisher != nil {
@@ -129,6 +180,40 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 			}
 		}
 		intakes[intake] = group
+	}
+	if txOn {
+		if err := c.validateRPCBindings(catalog); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c ApplicationConfig) validateRPCBindings(catalog *Catalog) error {
+	for _, wf := range catalog.sagaWorkflows {
+		for _, step := range wf.Steps {
+			kind := step.Kind
+			if kind == "" {
+				if step.LocalExecute != nil {
+					kind = saga.StepKindLocal
+				} else {
+					kind = saga.StepKindRemote
+				}
+			}
+			if kind != saga.StepKindRemote {
+				continue
+			}
+			transport := step.Transport
+			if transport == "" {
+				transport = saga.TransportMessage
+			}
+			if transport == saga.TransportRPC {
+				if _, ok := catalog.rpcInvokers[step.RPCBinding]; !ok {
+					return fmt.Errorf("%w: workflow %q step %q requires rpc binding %q",
+						saga.ErrMissingRPCBinding, wf.Name, step.Name, step.RPCBinding)
+				}
+			}
+		}
 	}
 	return nil
 }

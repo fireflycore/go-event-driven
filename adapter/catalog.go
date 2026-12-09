@@ -11,14 +11,16 @@ import (
 	"github.com/fireflycore/go-event-driven/saga"
 )
 
-// Catalog 在启动期集中声明应用发布的事件、订阅的方法以及 Saga 流程/参与步骤，构造完成后不可变。
+// Catalog 在启动期集中声明应用发布的事件、订阅的方法以及 Saga 流程/参与步骤（支持 MESSAGE 与 RPC 传输），构造完成后不可变。
 type Catalog struct {
-	registry         *event.Registry
-	publications     map[string]event.EventDescriptor
-	groups           map[string][]subscription
-	sagaWorkflows    []saga.Workflow
-	sagaParticipants []sagaParticipantDecl
-	sealed           bool
+	registry            *event.Registry
+	publications        map[string]event.EventDescriptor
+	groups              map[string][]subscription
+	sagaWorkflows       []saga.Workflow
+	sagaParticipants    []sagaParticipantDecl
+	sagaRPCParticipants []sagaRPCParticipantDecl
+	rpcInvokers         map[string]saga.RPCInvoker
+	sealed              bool
 }
 
 type subscriptionKind uint8
@@ -40,6 +42,11 @@ type subscription struct {
 type sagaParticipantDecl struct {
 	scope string
 	step  saga.ParticipantStep
+}
+
+type sagaRPCParticipantDecl struct {
+	scope string
+	step  saga.RPCParticipantStep
 }
 
 // Declaration 描述一个事件发布、订阅或 Saga 注册声明。
@@ -99,7 +106,8 @@ func Subscribe(group, scope string, descriptor event.EventDescriptor, handler in
 }
 
 // RegisterSagaWorkflow 在应用 Catalog 中注册版本化的 Saga 流程：
-// 自动声明远端节点所需的 COMMAND 发布契约，并在 replyGroup 上按 HasSagaOrchestrator 能力订阅对应 REPLY 结果消息。
+// 对 MESSAGE 传输的远端节点自动声明 COMMAND 发布契约并在 replyGroup 上订阅 REPLY；
+// 兼容 v0.0.3 入口，亦允许同一流程内混用 LOCAL / MESSAGE / RPC 节点（RPC 节点须配合 BindRPCInvoker 登记）。
 func RegisterSagaWorkflow(replyGroup, orchestratorScope string, wf saga.Workflow, descriptors ...event.EventDescriptor) Declaration {
 	return func(c *Catalog) error {
 		if c == nil || c.sealed {
@@ -108,10 +116,22 @@ func RegisterSagaWorkflow(replyGroup, orchestratorScope string, wf saga.Workflow
 		if err := wf.Validate(); err != nil {
 			return err
 		}
-		hasRemote := false
+		hasMessageRemote := false
 		for _, step := range wf.Steps {
-			if step.Kind == saga.StepKindRemote || (step.Kind == "" && step.LocalExecute == nil) {
-				hasRemote = true
+			kind := step.Kind
+			if kind == "" {
+				if step.LocalExecute != nil {
+					kind = saga.StepKindLocal
+				} else {
+					kind = saga.StepKindRemote
+				}
+			}
+			transport := step.Transport
+			if kind == saga.StepKindRemote && transport == "" {
+				transport = saga.TransportMessage
+			}
+			if kind == saga.StepKindRemote && transport == saga.TransportMessage {
+				hasMessageRemote = true
 				break
 			}
 		}
@@ -125,7 +145,7 @@ func RegisterSagaWorkflow(replyGroup, orchestratorScope string, wf saga.Workflow
 			}
 			descByType[desc.EventType] = desc
 		}
-		if hasRemote {
+		if hasMessageRemote {
 			if err := event.ValidateRouteSlot("subscription group", replyGroup); err != nil {
 				return err
 			}
@@ -152,7 +172,11 @@ func RegisterSagaWorkflow(replyGroup, orchestratorScope string, wf saga.Workflow
 					kind = saga.StepKindRemote
 				}
 			}
-			if kind != saga.StepKindRemote {
+			transport := step.Transport
+			if kind == saga.StepKindRemote && transport == "" {
+				transport = saga.TransportMessage
+			}
+			if kind != saga.StepKindRemote || transport != saga.TransportMessage {
 				continue
 			}
 			cmdDesc, ok := descByType[step.CommandEventType]
@@ -186,6 +210,88 @@ func RegisterSagaWorkflow(replyGroup, orchestratorScope string, wf saga.Workflow
 		}
 
 		c.sagaWorkflows = append(c.sagaWorkflows, wf)
+		return nil
+	}
+}
+
+// RegisterRPCWorkflow 登记纯本地/RPC 传输的 Saga 流程，不要求订阅组、事件描述符或 Broker 绑定。
+// 若流程包含 MESSAGE 步骤则拒绝，引导使用 RegisterSagaWorkflow 显式声明事件契约。
+func RegisterRPCWorkflow(wf saga.Workflow) Declaration {
+	return func(c *Catalog) error {
+		if c == nil || c.sealed {
+			return fmt.Errorf("%w: event catalog is immutable after construction", ErrInvalidConfig)
+		}
+		if err := wf.Validate(); err != nil {
+			return err
+		}
+		for _, step := range wf.Steps {
+			kind := step.Kind
+			if kind == "" {
+				if step.LocalExecute != nil {
+					kind = saga.StepKindLocal
+				} else {
+					kind = saga.StepKindRemote
+				}
+			}
+			transport := step.Transport
+			if kind == saga.StepKindRemote && transport == "" {
+				transport = saga.TransportMessage
+			}
+			if kind == saga.StepKindRemote && transport != saga.TransportRPC {
+				return fmt.Errorf("%w: RegisterRPCWorkflow rejects MESSAGE step %q in workflow %q; use RegisterSagaWorkflow instead",
+					ErrInvalidConfig, step.Name, wf.Name)
+			}
+		}
+		for _, existing := range c.sagaWorkflows {
+			if existing.Name == wf.Name && existing.Version == wf.Version {
+				return fmt.Errorf("%w: %s v%d", saga.ErrDuplicateWorkflow, wf.Name, wf.Version)
+			}
+		}
+		c.sagaWorkflows = append(c.sagaWorkflows, wf)
+		return nil
+	}
+}
+
+// BindRPCInvoker 在 Catalog 中为逻辑 RPCBinding 绑定对应的客户端调用端口。
+func BindRPCInvoker(binding string, invoker saga.RPCInvoker) Declaration {
+	return func(c *Catalog) error {
+		if c == nil || c.sealed {
+			return fmt.Errorf("%w: event catalog is immutable after construction", ErrInvalidConfig)
+		}
+		binding = strings.TrimSpace(binding)
+		if binding == "" || strings.ContainsAny(binding, " \t\r\n") {
+			return fmt.Errorf("%w: rpc binding must be non-empty without whitespace", ErrInvalidConfig)
+		}
+		if invoker == nil {
+			return fmt.Errorf("%w: nil rpc invoker for binding %q", ErrInvalidConfig, binding)
+		}
+		if _, dup := c.rpcInvokers[binding]; dup {
+			return fmt.Errorf("%w: duplicate rpc binding %q", ErrInvalidConfig, binding)
+		}
+		c.rpcInvokers[binding] = invoker
+		return nil
+	}
+}
+
+// RegisterRPCParticipant 在 Catalog 中注册 RPC 传输的 Saga 参与方步骤，不要求订阅组、事件描述符或 Outbox。
+// 同一 participantScope 可同时通过 RegisterSagaParticipant 与 RegisterRPCParticipant 承接双传输，共用同一仲裁行。
+func RegisterRPCParticipant(participantScope string, step saga.RPCParticipantStep) Declaration {
+	return func(c *Catalog) error {
+		if c == nil || c.sealed {
+			return fmt.Errorf("%w: event catalog is immutable after construction", ErrInvalidConfig)
+		}
+		if strings.TrimSpace(participantScope) == "" || strings.ContainsAny(participantScope, " \t\r\n") {
+			return fmt.Errorf("%w: invalid saga participant scope %q", ErrInvalidConfig, participantScope)
+		}
+		if strings.TrimSpace(step.WorkflowName) == "" || step.WorkflowVersion <= 0 ||
+			strings.TrimSpace(step.StepName) == "" || strings.TrimSpace(step.Participant) == "" ||
+			step.Execute == nil || step.Compensate == nil {
+			return fmt.Errorf("%w: RPC participant step requires WorkflowName, WorkflowVersion (>0), StepName, Participant, Execute, and Compensate", saga.ErrInvalidStep)
+		}
+		c.sagaRPCParticipants = append(c.sagaRPCParticipants, sagaRPCParticipantDecl{
+			scope: participantScope,
+			step:  step,
+		})
 		return nil
 	}
 }
@@ -255,6 +361,7 @@ func NewCatalog(declarations ...Declaration) (*Catalog, error) {
 		registry:     event.NewRegistry(),
 		publications: make(map[string]event.EventDescriptor),
 		groups:       make(map[string][]subscription),
+		rpcInvokers:  make(map[string]saga.RPCInvoker),
 	}
 	for _, declaration := range declarations {
 		if declaration == nil {
