@@ -24,7 +24,7 @@ type Config struct {
 	HeartbeatInterval time.Duration
 }
 
-// DefaultConfig 返回 M1 默认消费运行器配置。
+// DefaultConfig 返回 默认消费运行器配置。
 func DefaultConfig() Config {
 	return Config{
 		BatchSize:         defaultBatchSize,

@@ -39,6 +39,7 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 	var activeScope string
 	var activeEventID string
 	var activeHeaders map[string]string
+	var activeEnv *event.Envelope
 
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -50,23 +51,24 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 			if scope == "" && r.quarantineSet {
 				scope = r.quarantineCfg.DefaultScope
 			}
-			r.handleBusinessFailure(ctx, d, scope, activeEventID, activeHeaders, "HANDLER_PANIC", retErr)
+			r.handleBusinessFailure(ctx, d, scope, activeEnv, activeEventID, activeHeaders, "HANDLER_PANIC", retErr)
 		}
 	}()
 
 	parts, err := event.ParseSubject(d.Subject())
 	if err != nil {
 		r.reportFailure(ctx, d, "parse_subject", err)
-		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), "", nil, "INVALID_SUBJECT", err)
+		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), nil, "", nil, "INVALID_SUBJECT", err)
 		return err
 	}
 
 	env, err := event.UnmarshalEnvelope(d.Data())
 	if err != nil {
 		r.reportFailure(ctx, d, "unmarshal_envelope", err)
-		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), "", nil, "DECODE_ERROR", err)
+		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), nil, "", nil, "DECODE_ERROR", err)
 		return err
 	}
+	activeEnv = env
 	activeEventID = env.EventID
 	activeHeaders = env.Extensions
 
@@ -74,28 +76,22 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 	if !ok {
 		err = fmt.Errorf("%w: %q", ErrUnboundEvent, env.EventType)
 		r.reportFailure(ctx, d, "lookup_route", err)
-		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), env.EventID, env.Extensions, "UNBOUND_EVENT", err)
+		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), env, env.EventID, env.Extensions, "UNBOUND_EVENT", err)
 		return err
 	}
 	activeScope = route.binding.Subscription.ConsumerScope
 
 	if err := event.ValidateEnvelopeBinding(env, route.desc, d.Subject()); err != nil {
 		r.reportFailure(ctx, d, "validate_binding", err)
-		r.handlePoisonMessage(ctx, d, activeScope, env.EventID, env.Extensions, "BINDING_MISMATCH", err)
+		r.handlePoisonMessage(ctx, d, activeScope, env, env.EventID, env.Extensions, "BINDING_MISMATCH", err)
 		return err
 	}
 
-	// 核验受控路由上的部署环境与提供方身份白名单，不单靠 Envelope 自报字段。
+	// 仅核验路由环境一致性，不实施事件级来源白名单或租户消息 ACL。
 	if parts.Env != route.binding.AllowedEnv {
 		err = fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.binding.AllowedEnv)
-		r.reportFailure(ctx, d, "verify_origin", err)
-		r.handlePoisonMessage(ctx, d, activeScope, env.EventID, env.Extensions, "UNTRUSTED_ORIGIN", err)
-		return err
-	}
-	if _, trusted := route.allowedSources[parts.ProviderAppID]; !trusted {
-		err = fmt.Errorf("%w: provider_app_id %q not in allowed list", ErrUntrustedOrigin, parts.ProviderAppID)
-		r.reportFailure(ctx, d, "verify_origin", err)
-		r.handlePoisonMessage(ctx, d, activeScope, env.EventID, env.Extensions, "UNTRUSTED_ORIGIN", err)
+		r.reportFailure(ctx, d, "verify_env", err)
+		r.handlePoisonMessage(ctx, d, activeScope, env, env.EventID, env.Extensions, "ENV_MISMATCH", err)
 		return err
 	}
 
@@ -127,39 +123,42 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 		}
 	}
 
-	handler := route.binding.Handler
+	handler := route.handler
 	if r.quarantineSet {
 		baseHandler := handler
 		scopeCopy := activeScope
 		keyCopy := recoveryKey
-		handler = func(txCtx context.Context, e *event.Envelope) error {
-			if err := baseHandler(txCtx, e); err != nil {
-				return err
+		handler = func(txCtx context.Context, e *event.Envelope) (event.HandlerResult, error) {
+			res, err := baseHandler(txCtx, e)
+			if err != nil {
+				return res, err
 			}
 			// 业务正常重试成功时，在同事务中将 RETRY_PENDING 失败预算记录 CAS 置 RESOLVED。
 			txDB, err := r.txMgr.TxDB(txCtx)
 			if err != nil {
-				return err
+				return event.HandlerResult{}, err
 			}
-			_, err = r.quarantineStore.ResolveRetryPendingInTx(txCtx, txDB, scopeCopy, keyCopy, r.now().UTC())
-			return err
+			if _, err := r.quarantineStore.ResolveRetryPendingInTx(txCtx, txDB, scopeCopy, keyCopy, r.now().UTC()); err != nil {
+				return event.HandlerResult{}, err
+			}
+			return res, nil
 		}
 	}
 
 	procCtx, procCancel := context.WithTimeout(ctx, r.cfg.ProcessTimeout)
-	res, err := route.processor.Process(procCtx, env, handler)
+	res, err := route.processor.ProcessWithResult(procCtx, env, handler)
 	procCancel()
 	if err != nil {
 		r.reportFailure(ctx, d, "process_tx", err)
 		if errors.Is(err, inbox.ErrHandlerModeMismatch) {
-			r.handlePoisonMessage(ctx, d, activeScope, env.EventID, env.Extensions, "HANDLER_MODE_MISMATCH", err)
+			r.handlePoisonMessage(ctx, d, activeScope, env, env.EventID, env.Extensions, "HANDLER_MODE_MISMATCH", err)
 			return err
 		}
-		r.handleBusinessFailure(ctx, d, activeScope, env.EventID, env.Extensions, "BUSINESS_FAILURE", err)
+		r.handleBusinessFailure(ctx, d, activeScope, env, env.EventID, env.Extensions, "BUSINESS_FAILURE", err)
 		return err
 	}
 
-	// 仅在业务变更与 Inbox DONE 同事务提交成功（或已确认 DONE 幂等去重）后发送传输 ACK。
+	// 仅在业务结果同事务提交成功，或确认已提交终态并安全去重后发送传输 ACK。
 	ackCtx, ackCancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.GracePeriod)
 	ackErr := d.Ack(ackCtx)
 	ackCancel()

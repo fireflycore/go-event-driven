@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-event-driven/relay"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -36,7 +37,7 @@ type PublisherConfig struct {
 	AllowedSubjectPrefix string
 }
 
-// DefaultPublisherConfig 返回推荐的 M1 发布器配置（强制核验 LimitsPolicy + DiscardNew）。
+// DefaultPublisherConfig 返回推荐的 发布器配置（强制核验 LimitsPolicy + DiscardNew）。
 func DefaultPublisherConfig(streamName string, allowedSubjectPrefix string) PublisherConfig {
 	return PublisherConfig{
 		StreamName:              streamName,
@@ -59,8 +60,9 @@ func (c PublisherConfig) Validate() error {
 // Publisher 是实现 relay.Publisher 的受控 NATS JetStream 发布适配器。
 // 发布强制携带 Nats-Msg-Id=EventID 与 Nats-Expected-Stream，并等待服务端 PubAck。
 type Publisher struct {
-	client streamClient
-	cfg    PublisherConfig
+	client          streamClient
+	cfg             PublisherConfig
+	validateSubject func(string) error
 }
 
 var _ relay.Publisher = (*Publisher)(nil)
@@ -74,6 +76,26 @@ func NewPublisher(js jetstream.JetStream, cfg PublisherConfig) (*Publisher, erro
 	return newPublisherWithClient(js, cfg)
 }
 
+// NewReceiptPublisher 绑定独立控制主题，不放宽普通业务事件的七槽位校验。
+func NewReceiptPublisher(js jetstream.JetStream, cfg PublisherConfig) (*Publisher, error) {
+	if js == nil {
+		return nil, fmt.Errorf("%w: nil jetstream client", ErrInvalidConfig)
+	}
+	return newReceiptPublisherWithClient(js, cfg)
+}
+
+func newReceiptPublisherWithClient(client streamClient, cfg PublisherConfig) (*Publisher, error) {
+	p, err := newPublisherWithClient(client, cfg)
+	if err != nil {
+		return nil, err
+	}
+	p.validateSubject = func(subject string) error {
+		_, _, err := receipt.ParseSubject(subject)
+		return err
+	}
+	return p, nil
+}
+
 func newPublisherWithClient(client streamClient, cfg PublisherConfig) (*Publisher, error) {
 	if client == nil {
 		return nil, fmt.Errorf("%w: nil stream client", ErrInvalidConfig)
@@ -84,6 +106,10 @@ func newPublisherWithClient(client streamClient, cfg PublisherConfig) (*Publishe
 	return &Publisher{
 		client: client,
 		cfg:    cfg,
+		validateSubject: func(subject string) error {
+			_, err := event.ParseSubject(subject)
+			return err
+		},
 	}, nil
 }
 
@@ -128,7 +154,7 @@ func (p *Publisher) Publish(ctx context.Context, msg relay.Message) error {
 	if err := event.ValidateEventID(msg.EventID); err != nil {
 		return err
 	}
-	if _, err := event.ParseSubject(msg.Subject); err != nil {
+	if err := p.validateSubject(msg.Subject); err != nil {
 		return err
 	}
 	if p.cfg.AllowedSubjectPrefix != "" && !strings.HasPrefix(msg.Subject, p.cfg.AllowedSubjectPrefix) {

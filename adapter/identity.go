@@ -21,6 +21,7 @@ func ProducerIdentityFromAppConfig(cfg *app.Config) (event.ProducerIdentity, err
 	id := event.ProducerIdentity{
 		Env:          strings.TrimSpace(cfg.Env),
 		ServiceAppID: strings.TrimSpace(cfg.Id),
+		InstanceID:   strings.TrimSpace(cfg.InstanceId),
 	}
 	if err := id.Validate(); err != nil {
 		return event.ProducerIdentity{}, err

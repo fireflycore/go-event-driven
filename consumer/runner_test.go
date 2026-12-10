@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,16 +64,23 @@ func (s *stubSource) Fetch(context.Context, int, time.Duration) ([]consumer.Deli
 }
 
 // 轻量内存 SQL stub，仅用于离线验证 Runner 路由/身份/门控/ACK 与 NAK 分支。
-type stubSQLConnector struct{}
+type stubSQLState struct {
+	mu                        sync.Mutex
+	scope, eventID, eventType string
+	token                     int64
+}
+type stubSQLConnector struct{ state *stubSQLState }
 
-func (stubSQLConnector) Connect(context.Context) (driver.Conn, error) { return stubSQLConn{}, nil }
-func (stubSQLConnector) Driver() driver.Driver                        { return stubSQLDriver{} }
+func (c stubSQLConnector) Connect(context.Context) (driver.Conn, error) {
+	return stubSQLConn{state: c.state}, nil
+}
+func (stubSQLConnector) Driver() driver.Driver { return stubSQLDriver{} }
 
 type stubSQLDriver struct{}
 
 func (stubSQLDriver) Open(string) (driver.Conn, error) { return nil, errors.New("unused") }
 
-type stubSQLConn struct{}
+type stubSQLConn struct{ state *stubSQLState }
 
 func (stubSQLConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
 func (stubSQLConn) Close() error                        { return nil }
@@ -80,11 +88,53 @@ func (stubSQLConn) Begin() (driver.Tx, error)           { return stubSQLTx{}, ni
 func (stubSQLConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
 	return stubSQLTx{}, nil
 }
-func (stubSQLConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+func (c stubSQLConn) ExecContext(_ context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	c.state.mu.Lock()
+	defer c.state.mu.Unlock()
+	if strings.Contains(q, "INSERT INTO sys_inbox") && len(args) >= 3 {
+		c.state.scope, _ = args[0].Value.(string)
+		c.state.eventID, _ = args[1].Value.(string)
+		c.state.eventType, _ = args[2].Value.(string)
+		c.state.token = 0
+	}
+	if strings.Contains(q, `SET "claim_token"`) {
+		c.state.token = 1
+	}
 	return driver.RowsAffected(1), nil
 }
-func (stubSQLConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+func (c stubSQLConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+	c.state.mu.Lock()
+	defer c.state.mu.Unlock()
+	if strings.Contains(q, "FROM sys_event_execution_attempt") {
+		return &stubQueryRows{
+			cols:   []string{"seq"},
+			values: []driver.Value{int64(1)},
+		}, nil
+	}
+	if strings.Contains(q, "sys_inbox") {
+		return &stubQueryRows{
+			cols:   []string{"consumer_scope", "event_id", "event_type", "handler_mode", "status", "claim_token", "result_revision"},
+			values: []driver.Value{c.state.scope, c.state.eventID, c.state.eventType, "TRANSACTIONAL", "PROCESSING", c.state.token, int64(0)},
+		}, nil
+	}
 	return stubSQLRows{}, nil
+}
+
+type stubQueryRows struct {
+	cols   []string
+	values []driver.Value
+	done   bool
+}
+
+func (r *stubQueryRows) Columns() []string { return r.cols }
+func (r *stubQueryRows) Close() error      { return nil }
+func (r *stubQueryRows) Next(dst []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	copy(dst, r.values)
+	return nil
 }
 
 type stubSQLTx struct{}
@@ -100,7 +150,7 @@ func (stubSQLRows) Next([]driver.Value) error { return io.EOF }
 
 func newStubTxManager(t *testing.T) *tx.Manager {
 	t.Helper()
-	sqlDB := sql.OpenDB(stubSQLConnector{})
+	sqlDB := sql.OpenDB(stubSQLConnector{state: &stubSQLState{}})
 	t.Cleanup(func() {
 		_ = sqlDB.Close()
 	})
@@ -157,8 +207,25 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 	src := &stubSource{}
 	noopHandler := func(context.Context, *event.Envelope) error { return nil }
 
-	// 1. DELTA 首批明确拒绝。
+	// 1. DELTA 缺少缺口恢复能力时拒绝，声明后允许装配。
 	_, err := consumer.NewRunner(src, reg, mgr, consumer.DefaultConfig(), []consumer.RouteBinding{
+		{
+			Subscription: event.SubscriptionDescriptor{
+				ConsumerScope: "authz.delta",
+				EventType:     "lhdht.role.grant_changed.v1",
+				HandlerMode:   event.HandlerModeTransactional,
+				Capabilities: event.SubscriptionCapabilities{
+					MaxDeliver: -1,
+				},
+			},
+			AllowedEnv: "it_m1",
+			Handler:    noopHandler,
+		},
+	})
+	if !errors.Is(err, event.ErrMissingCapability) {
+		t.Fatalf("expected ErrMissingCapability for DELTA without gap recovery, got %v", err)
+	}
+	if _, err := consumer.NewRunner(src, reg, mgr, consumer.DefaultConfig(), []consumer.RouteBinding{
 		{
 			Subscription: event.SubscriptionDescriptor{
 				ConsumerScope: "authz.delta",
@@ -169,17 +236,15 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 					MaxDeliver:          -1,
 				},
 			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             noopHandler,
+			AllowedEnv: "it_m1",
+			Handler:    noopHandler,
 		},
-	})
-	if !errors.Is(err, event.ErrUnsupportedSemantics) {
-		t.Fatalf("expected ErrUnsupportedSemantics for DELTA, got %v", err)
+	}); err != nil {
+		t.Fatalf("expected DELTA with gap recovery accepted, got %v", err)
 	}
 
-	// 2. INVALIDATION 即使声明能力，当前 Runner 未装配快照回查执行器，仍必须拒绝（防误报已支持）。
-	_, err = consumer.NewRunner(src, reg, mgr, consumer.DefaultConfig(), []consumer.RouteBinding{
+	// 2. INVALIDATION 具备水位快照端口能力后允许装配。
+	if _, err = consumer.NewRunner(src, reg, mgr, consumer.DefaultConfig(), []consumer.RouteBinding{
 		{
 			Subscription: event.SubscriptionDescriptor{
 				ConsumerScope: "authz.invalidation",
@@ -190,13 +255,11 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 					MaxDeliver:                 -1,
 				},
 			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             noopHandler,
+			AllowedEnv: "it_m1",
+			Handler:    noopHandler,
 		},
-	})
-	if !errors.Is(err, consumer.ErrHandlerModeNotEnabled) {
-		t.Fatalf("expected ErrHandlerModeNotEnabled for INVALIDATION, got %v", err)
+	}); err != nil {
+		t.Fatalf("expected INVALIDATION with snapshot port accepted, got %v", err)
 	}
 
 	// 3. EFFECT 即使声明三项能力，当前 Runner 未装配 EffectRecoveryWorker，仍必须拒绝。
@@ -213,9 +276,8 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 					MaxDeliver:                -1,
 				},
 			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             noopHandler,
+			AllowedEnv: "it_m1",
+			Handler:    noopHandler,
 		},
 	})
 	if !errors.Is(err, consumer.ErrHandlerModeNotEnabled) {
@@ -233,80 +295,40 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 					MaxDeliver: 5,
 				},
 			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             noopHandler,
+			AllowedEnv: "it_m1",
+			Handler:    noopHandler,
 		},
 	})
 	if !errors.Is(err, event.ErrMissingCapability) {
 		t.Fatalf("expected ErrMissingCapability for finite MaxDeliver, got %v", err)
 	}
 
-	// 5. COMMAND / REPLY 具备对应 Saga 能力后允许在 Runner 装配；缺少能力则拒绝。
-	for _, desc := range []event.EventDescriptor{
-		{
-			EventType:     "demo.saga.step_cmd.v1",
-			MajorVersion:  1,
-			Domain:        "saga",
-			EventName:     "step_cmd",
-			Semantics:     event.SemanticsCommand,
-			ScopePolicy:   event.ScopePolicyTenantOnly,
-			AggregateType: "saga_step",
-		},
-		{
-			EventType:     "demo.saga.step_reply.v1",
-			MajorVersion:  1,
-			Domain:        "saga",
-			EventName:     "step_reply",
-			Semantics:     event.SemanticsReply,
-			ScopePolicy:   event.ScopePolicyTenantOnly,
-			AggregateType: "saga_step",
-		},
-	} {
-		if err := reg.Register(desc); err != nil {
-			t.Fatalf("register %s: %v", desc.EventType, err)
-		}
+	// 5. APPEND_FACT 无需 SNAPSHOT 跳旧语义即可装配。
+	appendDesc := event.EventDescriptor{
+		EventType:     "demo.audit.recorded.v1",
+		MajorVersion:  1,
+		Domain:        "audit",
+		EventName:     "recorded",
+		Semantics:     event.SemanticsAppendFact,
+		ScopePolicy:   event.ScopePolicyAny,
+		AggregateType: "audit",
+	}
+	if err := reg.Register(appendDesc); err != nil {
+		t.Fatalf("register append_fact: %v", err)
 	}
 	if _, err := consumer.NewRunner(src, reg, mgr, consumer.DefaultConfig(), []consumer.RouteBinding{
 		{
 			Subscription: event.SubscriptionDescriptor{
-				ConsumerScope: "demo.participant",
-				EventType:     "demo.saga.step_cmd.v1",
+				ConsumerScope: "audit.writer",
+				EventType:     appendDesc.EventType,
 				HandlerMode:   event.HandlerModeTransactional,
 				Capabilities:  event.SubscriptionCapabilities{MaxDeliver: -1},
 			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             noopHandler,
-		},
-	}); !errors.Is(err, event.ErrMissingCapability) {
-		t.Fatalf("expected ErrMissingCapability for COMMAND without arbitration, got %v", err)
-	}
-	if _, err := consumer.NewRunner(src, reg, mgr, consumer.DefaultConfig(), []consumer.RouteBinding{
-		{
-			Subscription: event.SubscriptionDescriptor{
-				ConsumerScope: "demo.participant",
-				EventType:     "demo.saga.step_cmd.v1",
-				HandlerMode:   event.HandlerModeTransactional,
-				Capabilities:  event.SubscriptionCapabilities{HasSagaArbitration: true, MaxDeliver: -1},
-			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             noopHandler,
-		},
-		{
-			Subscription: event.SubscriptionDescriptor{
-				ConsumerScope: "demo.orchestrator",
-				EventType:     "demo.saga.step_reply.v1",
-				HandlerMode:   event.HandlerModeTransactional,
-				Capabilities:  event.SubscriptionCapabilities{HasSagaOrchestrator: true, MaxDeliver: -1},
-			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             noopHandler,
+			AllowedEnv: "it_m1",
+			Handler:    noopHandler,
 		},
 	}); err != nil {
-		t.Fatalf("expected COMMAND+REPLY with capabilities accepted, got %v", err)
+		t.Fatalf("expected APPEND_FACT accepted, got %v", err)
 	}
 }
 
@@ -358,8 +380,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 						MaxDeliver: -1,
 					},
 				},
-				AllowedEnv:          "it_m1",
-				AllowedSourceAppIDs: []string{"firefly_it"},
+				AllowedEnv: "it_m1",
 				Handler: func(context.Context, *event.Envelope) error {
 					if shouldPanic {
 						panic("handler boom")

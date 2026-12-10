@@ -4,22 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/fireflycore/go-event-driven/consumer"
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
+	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-event-driven/relay"
-	"github.com/fireflycore/go-event-driven/saga"
 	"github.com/fireflycore/go-micro/logger"
 	"github.com/fireflycore/gormx/tx"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"go.uber.org/zap"
 )
 
-// natsConnectFn 默认调用 natsjs.Connect；仅在测试中可替换为探针，用于证明纯 RPC 模式绝不触发 NATS 连接。
+// natsConnectFn 默认调用 natsjs.Connect；测试可替换为探针。
 var natsConnectFn = func(cfg natsjs.ClientConfig) (*nats.Conn, jetstream.JetStream, error) {
 	return natsjs.Connect(cfg)
 }
@@ -33,6 +34,12 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 	if err != nil {
 		return err
 	}
+	a.sqlDB = sqlDB
+	a.receiptStore, err = receipt.NewPGReceiverStore(sqlDB)
+	if err != nil {
+		return err
+	}
+
 	var cleanups []CleanupFunc
 	defer func() {
 		if retErr != nil {
@@ -70,6 +77,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		Logger:    log,
 		Consumers: make(map[string]ConsumerStatsInspector),
 	}
+
 	var queue *outbox.PGQueue
 	var publisher *natsjs.Publisher
 	var wakeup *outbox.WakeupSignal
@@ -88,7 +96,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 			return err
 		}
 		metricsConfig.OutboxCounter = queue
-		// 发布端使用独立注册表，订阅契约不能经发布接口冒充本应用事件。
+
 		publications := event.NewRegistry()
 		a.publications = make(map[string]event.EventDescriptor, len(catalog.publications))
 		for eventType, descriptor := range catalog.publications {
@@ -111,94 +119,76 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 			return err
 		}
 	}
-	if config.transactionsEnabled() && len(catalog.sagaWorkflows) > 0 {
-		orchCfg := saga.DefaultOrchestratorConfig(identity.ServiceAppID)
-		if config.Saga != nil {
-			if config.Saga.DefaultStepTimeout > 0 {
-				orchCfg.DefaultStepTimeout = config.Saga.DefaultStepTimeout
-			}
-			if config.Saga.RetryBackoff > 0 {
-				orchCfg.RetryBackoff = config.Saga.RetryBackoff
-			}
-			if config.Saga.LeaseDuration > 0 {
-				orchCfg.LeaseDuration = config.Saga.LeaseDuration
-			}
-			if config.Saga.DefaultMaxForwardAttempts > 0 {
-				orchCfg.DefaultMaxForwardAttempts = config.Saga.DefaultMaxForwardAttempts
-			}
-			if config.Saga.DefaultMaxCompensateAttempts > 0 {
-				orchCfg.DefaultMaxCompensateAttempts = config.Saga.DefaultMaxCompensateAttempts
-			}
-			if config.Saga.WaitPollInterval > 0 {
-				orchCfg.WaitPollInterval = config.Saga.WaitPollInterval
-			}
-			if config.Saga.MaxRPCConcurrency > 0 {
-				orchCfg.MaxRPCConcurrency = config.Saga.MaxRPCConcurrency
-			}
-		}
-		orchOpts := make([]saga.OrchestratorOption, 0, len(catalog.rpcInvokers)+1)
-		if a.outbox != nil {
-			orchOpts = append(orchOpts, saga.WithOutbox(a.outbox))
-		}
-		for binding, invoker := range catalog.rpcInvokers {
-			orchOpts = append(orchOpts, saga.WithRPCInvoker(binding, invoker))
-		}
-		orchestrator, err := saga.NewStepOrchestrator(manager, orchCfg, orchOpts...)
+
+	// 可选装配独立控制回执通道（发布方接收 + 消费方待发中继）。
+	var receiptWakeup *outbox.WakeupSignal
+	receiptOpts := inbox.ReceiptOptions{
+		Env:              identity.Env,
+		ExecutorService:  identity.ServiceAppID,
+		ExecutorInstance: identity.InstanceID,
+		ExecutorRegion:   identity.HomeRegion,
+	}
+	if config.Receipt != nil && config.Receipt.PublishStream != "" {
+		js, err := connect(credentialRole(config.Receipt.PublishRole, "publisher"))
 		if err != nil {
 			return err
 		}
-		for _, wf := range catalog.sagaWorkflows {
-			if err := orchestrator.RegisterWorkflow(wf); err != nil {
-				return err
-			}
+		rcptPub, err := natsjs.NewReceiptPublisher(js, natsjs.DefaultPublisherConfig(config.Receipt.PublishStream, receipt.SubjectPrefix+"."+identity.Env+"."))
+		if err != nil {
+			return err
 		}
-		a.sagaOrchestrator = orchestrator
-		metricsConfig.SagaManualRequired = orchestrator
+		options = append(options, WithPrecheck("receipt_publisher", func(ctx context.Context) error {
+			_, err := rcptPub.VerifyBinding(ctx)
+			return err
+		}))
+		rcptQueue, err := receipt.NewPGOutboxQueue(sqlDB)
+		if err != nil {
+			return err
+		}
+		receiptWakeup = outbox.NewWakeupSignal()
+		rcptRelay, err := receipt.NewRelayWorker(rcptQueue, &natsReceiptPublisher{pub: rcptPub}, receipt.DefaultRelayConfig(), receiptWakeup.C())
+		if err != nil {
+			return err
+		}
+		options = append(options, WithWorker("receipt_relay", rcptRelay))
+		receiptOpts = inbox.ReceiptOptions{
+			Enabled:          true,
+			Env:              identity.Env,
+			ExecutorService:  identity.ServiceAppID,
+			ExecutorInstance: identity.InstanceID,
+			ExecutorRegion:   identity.HomeRegion,
+			NotifyRelay:      receiptWakeup.Notify,
+		}
+
 	}
-	if config.transactionsEnabled() && (len(catalog.sagaParticipants) > 0 || len(catalog.sagaRPCParticipants) > 0) {
-		a.sagaParticipants = make(map[string]*saga.Participant)
-		ensureParticipant := func(scope string, requireOutbox bool) (*saga.Participant, error) {
-			if requireOutbox && a.outbox == nil {
-				return nil, fmt.Errorf("%w: message saga participant requires publisher configuration to emit replies", ErrInvalidConfig)
-			}
-			if existing, ok := a.sagaParticipants[scope]; ok {
-				return existing, nil
-			}
-			var pOpts []saga.ParticipantOption
-			if a.outbox != nil {
-				pOpts = append(pOpts, saga.WithParticipantOutbox(a.outbox))
-			}
-			p, err := saga.NewStepParticipant(manager, scope, pOpts...)
-			if err != nil {
-				return nil, err
-			}
-			a.sagaParticipants[scope] = p
-			return p, nil
+	if config.Receipt != nil && config.Receipt.ReceiveStream != "" && config.Receipt.ReceiveConsumer != "" {
+		js, err := connect(credentialRole(config.Receipt.ReceiveRole, "consumer"))
+		if err != nil {
+			return err
 		}
-		for _, decl := range catalog.sagaParticipants {
-			participant, err := ensureParticipant(decl.scope, true)
-			if err != nil {
-				return err
-			}
-			if err := participant.RegisterStep(decl.step); err != nil {
-				return err
-			}
+		rcptPull, err := natsjs.NewPullConsumer(js, natsjs.DefaultConsumerConfig(config.Receipt.ReceiveStream, config.Receipt.ReceiveConsumer, identity.Env))
+		if err != nil {
+			return err
 		}
-		for _, decl := range catalog.sagaRPCParticipants {
-			participant, err := ensureParticipant(decl.scope, false)
-			if err != nil {
-				return err
-			}
-			if err := participant.RegisterRPCStep(decl.step); err != nil {
-				return err
-			}
+		options = append(options, WithPrecheck("receipt_receiver", func(ctx context.Context) error {
+			_, err := rcptPull.VerifyBinding(ctx)
+			return err
+		}))
+		rcptReceiver, err := receipt.NewReceiverWorker(&natsReceiptSource{pull: rcptPull}, a.receiptStore, receipt.ReceiverConfig{
+			ExpectedEnv:     identity.Env,
+			ExpectedService: identity.ServiceAppID,
+		}, catalog.receiptObserver)
+		if err != nil {
+			return err
 		}
+		options = append(options, WithWorker("receipt_receiver", rcptReceiver))
 	}
+
 	groups := catalog.groupNames()
 	pulls := make(map[string]*natsjs.PullConsumer, len(groups))
 	var quarantineStore *quarantine.PGStore
 	if len(groups) > 0 {
-		quarantineStore, err = quarantine.NewPGStore(sqlDB)
+		quarantineStore, err = quarantine.NewPGStore(sqlDB, quarantine.WithTransactionManager(manager))
 		if err != nil {
 			return err
 		}
@@ -221,6 +211,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 			metricsConfig.Consumers[group] = pull
 		}
 	}
+
 	metrics, err := NewMetrics(metricsConfig)
 	if err != nil {
 		return err
@@ -228,6 +219,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 	cleanupMetrics := func(context.Context) error { return metrics.Close() }
 	cleanups = append(cleanups, cleanupMetrics)
 	options = append(options, WithCleanup("event_metrics", cleanupMetrics))
+
 	if publisher != nil {
 		worker, err := relay.NewWorker(queue, publisher, relay.DefaultConfig(), relay.WithWakeup(wakeup.C()), relay.WithHooks(NewRelayHooks(log, metrics)))
 		if err != nil {
@@ -235,19 +227,22 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		}
 		options = append(options, WithWorker("relay", worker))
 	}
+
 	replayers := make(map[string]quarantine.Replayer)
 	for _, group := range groups {
 		subscription := config.Subscriptions[group]
-		bindings, err := catalog.bindingsWithHandlers(group, identity.Env, subscription, a.sagaOrchestrator, a.sagaParticipants)
+		bindings, err := catalog.bindings(group, identity.Env)
 		if err != nil {
 			return err
 		}
 		options = append(options, WithPrecheck("consumer."+group, applicationConsumerPrecheck(pulls[group], catalog.registry, bindings)))
 		intakeScope := subscription.intakeScope(identity.ServiceAppID, group)
-		runner, err := consumer.NewRunner(pulls[group], catalog.registry, manager, consumer.DefaultConfig(), bindings,
+		runnerOpts := []consumer.RunnerOption{
 			consumer.WithQuarantine(quarantineStore, consumer.DefaultQuarantineConfig(intakeScope)),
 			consumer.WithHooks(NewConsumerHooks(log, metrics)),
-		)
+		}
+		runnerOpts = append(runnerOpts, consumer.WithReceiptOptions(receiptOpts))
+		runner, err := consumer.NewRunner(pulls[group], catalog.registry, manager, consumer.DefaultConfig(), bindings, runnerOpts...)
 		if err != nil {
 			return err
 		}
@@ -256,36 +251,15 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		}
 		options = append(options, WithWorker("consumer."+group, runner))
 	}
-	if a.sagaOrchestrator != nil {
-		recCfg := saga.DefaultRecoveryWorkerConfig()
-		if config.Saga != nil {
-			if config.Saga.RecoveryPollInterval > 0 {
-				recCfg.PollInterval = config.Saga.RecoveryPollInterval
-			}
-			if config.Saga.RecoveryStepTimeout > 0 {
-				recCfg.StepTimeout = config.Saga.RecoveryStepTimeout
-			}
-		}
-		sagaRecovery, err := saga.NewRecoveryWorker(a.sagaOrchestrator, recCfg, saga.WithRecoveryHooks(saga.RecoveryHooks{
-			OnError: func(ctx context.Context, err error) {
-				if log != nil {
-					log.WithContextWarn(ctx, "saga recovery cycle error", zap.Error(err))
-				}
-			},
-		}))
-		if err != nil {
-			return err
-		}
-		options = append(options, WithWorker("saga_recovery", sagaRecovery))
-	}
+
 	if quarantineStore != nil {
-		// 所有组共用一个恢复扫描器，再按已批准的目标职责分发，避免不同组互相领取。
 		recovery, err := quarantine.NewWorker(quarantineStore, replayByScope(replayers), quarantine.DefaultWorkerConfig(), quarantine.WithWorkerHooks(NewQuarantineWorkerHooks(log, metrics)))
 		if err != nil {
 			return err
 		}
 		options = append(options, WithWorker("quarantine", recovery))
 	}
+
 	options = append(options, WithWorker("event_metrics", metrics))
 	options = append(options, extra...)
 	a.runtime, err = NewRuntime(RuntimeConfig{
@@ -310,4 +284,34 @@ func replayByScope(replayers map[string]quarantine.Replayer) quarantine.Replayer
 		}
 		return replay(ctx, record)
 	}
+}
+
+type natsReceiptPublisher struct {
+	// pub 为向独立回执控制 Stream 发送消息的 JetStream 发布器。
+	pub *natsjs.Publisher
+}
+
+func (p *natsReceiptPublisher) Publish(ctx context.Context, subject, msgID string, data []byte) error {
+	return p.pub.Publish(ctx, relay.Message{
+		EventID:       msgID,
+		Subject:       subject,
+		EnvelopeBytes: data,
+	})
+}
+
+type natsReceiptSource struct {
+	// pull 为从发布方回执控制 Consumer 拉取消息的 JetStream 消费者。
+	pull *natsjs.PullConsumer
+}
+
+func (s *natsReceiptSource) Fetch(ctx context.Context, batch int, maxWait time.Duration) ([]receipt.Delivery, error) {
+	items, err := s.pull.Fetch(ctx, batch, maxWait)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]receipt.Delivery, 0, len(items))
+	for _, item := range items {
+		out = append(out, item)
+	}
+	return out, nil
 }

@@ -4,75 +4,65 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/natsjs"
-	"github.com/fireflycore/go-event-driven/saga"
 )
 
-// ApplicationConfig 是每个应用唯一的事件与分布式事务配置，身份和环境沿用应用部署配置。
-// Enabled 控制事件/消息 Broker 能力；Transactions 可独立控制分布式事务开关（未指定时沿用 Enabled 保持 v0.0.3 兼容）。
+// ApplicationConfig 是每个应用唯一的内部事件总线配置（建议经既有配置中心 group=messaging, key=events 解码注入）。
+// 核心包不直接调用 LHDHT config RPC 或 Consul，运行期连接凭证与 TLS 仍由基础设施配置提供。
 type ApplicationConfig struct {
-	Enabled       bool                          `json:"enabled"`
-	URL           string                        `json:"url"`
-	CertDir       string                        `json:"cert_dir"`
-	Publisher     *PublishConfig                `json:"publisher,omitempty"`
-	Subscriptions map[string]SubscriptionConfig `json:"subscriptions,omitempty"`
-	Transactions  *TransactionConfig            `json:"transactions,omitempty"`
-	Saga          *SagaConfig                   `json:"saga,omitempty"`
-}
-
-// TransactionConfig 独立控制分布式事务（Saga）开关。
-// 当 ApplicationConfig.Enabled == false 且 Transactions.Enabled == true 时，仅启用纯本地/RPC 事务，不建立任何 NATS 连接。
-type TransactionConfig struct {
+	// Enabled 控制是否启用本应用的内部事件总线运行时。
 	Enabled bool `json:"enabled"`
+	// URL 为目标 NATS JetStream 服务地址。
+	URL string `json:"url"`
+	// CertDir 为加载 mTLS 证书与角色凭证的本地目录路径。
+	CertDir string `json:"cert_dir"`
+	// HomeRegion 为当前应用所属的权威主地区标识（跨地区单权威模式）。
+	HomeRegion string `json:"home_region,omitempty"`
+	// InstanceID 为当前应用运行实例标识（覆盖默认实例名）。
+	InstanceID string `json:"instance_id,omitempty"`
+	// Publisher 为发布侧共享 Outbox 与 Relay 绑定的 Stream/角色配置。
+	Publisher *PublishConfig `json:"publisher,omitempty"`
+	// Subscriptions 按订阅组名映射预建 Stream 与 durable pull consumer 配置。
+	Subscriptions map[string]SubscriptionConfig `json:"subscriptions,omitempty"`
+	// Receipt 为独立回执控制通道（rcpt.<env>.<source_service>）的收发绑定配置。
+	Receipt *ReceiptConfig `json:"receipt,omitempty"`
 }
 
-// SagaConfig 配置嵌入应用的持久化 Saga 编排与后台恢复参数（零值采用安全默认值）。
-type SagaConfig struct {
-	DefaultStepTimeout           time.Duration `json:"default_step_timeout,omitempty"`
-	RetryBackoff                 time.Duration `json:"retry_backoff,omitempty"`
-	LeaseDuration                time.Duration `json:"lease_duration,omitempty"`
-	DefaultMaxForwardAttempts    int           `json:"default_max_forward_attempts,omitempty"`
-	DefaultMaxCompensateAttempts int           `json:"default_max_compensate_attempts,omitempty"`
-	WaitPollInterval             time.Duration `json:"wait_poll_interval,omitempty"`
-	RecoveryPollInterval         time.Duration `json:"recovery_poll_interval,omitempty"`
-	// RecoveryStepTimeout 分别限制每次数据库操作，不覆盖 RPC 步骤期限或整轮扫描。
-	RecoveryStepTimeout time.Duration `json:"recovery_step_timeout,omitempty"`
-	MaxRPCConcurrency   int           `json:"max_rpc_concurrency,omitempty"`
-}
-
-// PublishConfig 对本应用所有发布事件共用一个 Outbox 和 Relay。
+// PublishConfig 对本应用所有发布事件共用一个 Outbox 与 Relay。
 type PublishConfig struct {
+	// Stream 为发布目标预建 JetStream 名称。
 	Stream string `json:"stream"`
-	Role   string `json:"role,omitempty"`
+	// Role 为发布连接使用的 NATS 凭证角色名（默认 publisher）。
+	Role string `json:"role,omitempty"`
 }
 
-// SubscriptionConfig 按订阅组绑定部署资源，同组可以注册多个不同事件。
-// Sources 逐事件指定可信生产者，避免为新增事件扩大其他事件的来源权限。
+// SubscriptionConfig 按订阅组绑定部署资源（预建 Stream 与 durable pull consumer）；
+// 内部事件总线不要求事件级来源白名单，仅核验环境与路由格式一致性。
 type SubscriptionConfig struct {
-	Stream      string              `json:"stream"`
-	Consumer    string              `json:"consumer"`
-	Role        string              `json:"role,omitempty"`
-	Sources     map[string][]string `json:"sources"`
-	IntakeScope string              `json:"intake_scope,omitempty"`
+	// Stream 为消费组绑定的预建 JetStream 名称。
+	Stream string `json:"stream"`
+	// Consumer 为消费组绑定的预建 durable pull consumer 名称。
+	Consumer string `json:"consumer"`
+	// Role 为消费连接使用的 NATS 凭证角色名（默认 consumer）。
+	Role string `json:"role,omitempty"`
+	// IntakeScope 为坏消息或未路由消息隔离归集时使用的稳定作用域标识。
+	IntakeScope string `json:"intake_scope,omitempty"`
 }
 
-func (c ApplicationConfig) eventsEnabled() bool {
-	return c.Enabled
-}
-
-func (c ApplicationConfig) transactionsEnabled() bool {
-	if c.Transactions != nil {
-		return c.Transactions.Enabled
-	}
-	// 未显式提供 Transactions 配置时沿用 v0.0.3 行为。
-	return c.Enabled
-}
-
-func (c ApplicationConfig) anyEnabled() bool {
-	return c.eventsEnabled() || c.transactionsEnabled()
+// ReceiptConfig 配置独立回执控制通道（rcpt.<env>.<source_service>），与业务事件 Stream/Consumer 物理分离。
+type ReceiptConfig struct {
+	// PublishStream 为消费方发送业务执行回执的控制 Stream。
+	PublishStream string `json:"publish_stream,omitempty"`
+	// PublishRole 为回执发送连接使用的凭证角色名（默认复用 publisher）。
+	PublishRole string `json:"publish_role,omitempty"`
+	// ReceiveStream 为发布方接收自身事件回执的预建控制 Stream。
+	ReceiveStream string `json:"receive_stream,omitempty"`
+	// ReceiveConsumer 为发布方接收回执的预建 durable pull consumer 名称。
+	ReceiveConsumer string `json:"receive_consumer,omitempty"`
+	// ReceiveRole 为回执接收连接使用的凭证角色名（默认复用 consumer）。
+	ReceiveRole string `json:"receive_role,omitempty"`
 }
 
 func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIdentity) error {
@@ -82,38 +72,17 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 	if catalog == nil {
 		return fmt.Errorf("%w: event catalog is required", ErrInvalidConfig)
 	}
-	eventsOn := c.eventsEnabled()
-	txOn := c.transactionsEnabled()
-
-	hasBrokerDecls := len(catalog.publications) > 0 || len(catalog.groups) > 0
-	hasTxDecls := len(catalog.sagaWorkflows) > 0 ||
-		len(catalog.sagaParticipants) > 0 ||
-		len(catalog.sagaRPCParticipants) > 0 ||
-		len(catalog.rpcInvokers) > 0
-
-	if !txOn && hasTxDecls {
-		return fmt.Errorf("%w: catalog contains saga declarations while transactions are explicitly disabled", ErrInvalidConfig)
+	if !c.Enabled {
+		return nil
 	}
-
-	// 纯 RPC 事务模式：事件能力关闭时，拒绝任何普通事件、MESSAGE 步骤或 Broker 配置，不要求 URL/CertDir。
-	if !eventsOn {
-		if hasBrokerDecls || c.Publisher != nil || len(c.Subscriptions) > 0 {
-			return fmt.Errorf("%w: event/message declarations or broker configuration require events enabled", ErrInvalidConfig)
-		}
-		if !hasTxDecls {
-			return fmt.Errorf("%w: enabled transactions requires a saga workflow or participant", ErrInvalidConfig)
-		}
-		return c.validateRPCBindings(catalog)
-	}
-
 	if c.URL == "" || c.CertDir == "" {
 		return fmt.Errorf("%w: events requires url/cert_dir", ErrInvalidConfig)
 	}
 	if (c.Publisher != nil) != (len(catalog.publications) > 0) {
 		return fmt.Errorf("%w: publisher configuration must match publication declarations", ErrInvalidConfig)
 	}
-	if !hasBrokerDecls && !hasTxDecls {
-		return fmt.Errorf("%w: enabled events requires a publication, subscription, or saga workflow", ErrInvalidConfig)
+	if len(catalog.publications) == 0 && len(catalog.groups) == 0 {
+		return fmt.Errorf("%w: enabled events requires at least one publication or subscription", ErrInvalidConfig)
 	}
 	if c.Publisher != nil {
 		if err := natsjs.DefaultPublisherConfig(c.Publisher.Stream, "").Validate(); err != nil {
@@ -144,25 +113,13 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 			return fmt.Errorf("%w: groups %q and %q share a durable consumer", ErrInvalidConfig, previous, group)
 		}
 		bound[key] = group
-		bindings, err := catalog.bindings(group, identity.Env, config)
+		bindings, err := catalog.bindings(group, identity.Env)
 		if err != nil {
 			return err
 		}
-		// 无需连接 Broker 即校验处理语义、来源和事务模式。
 		for _, binding := range bindings {
-			descriptor, err := catalog.registry.ValidateSubscription(binding.Subscription)
-			if err != nil {
+			if _, err := catalog.registry.ValidateSubscription(binding.Subscription); err != nil {
 				return err
-			}
-			switch descriptor.Semantics {
-			case event.SemanticsSnapshot, event.SemanticsCommand, event.SemanticsReply:
-			default:
-				return fmt.Errorf("%w: application handler requires SNAPSHOT, COMMAND, or REPLY semantics", ErrInvalidConfig)
-			}
-			for _, source := range binding.AllowedSourceAppIDs {
-				if err := event.ValidateRouteSlot("source_app_id", source); err != nil {
-					return err
-				}
 			}
 		}
 		if config.IntakeScope != "" && strings.ContainsAny(config.IntakeScope, " \t\r\n") {
@@ -181,37 +138,21 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 		}
 		intakes[intake] = group
 	}
-	if txOn {
-		if err := c.validateRPCBindings(catalog); err != nil {
-			return err
+	if c.Receipt != nil {
+		if c.Receipt.PublishStream != "" {
+			if err := natsjs.DefaultPublisherConfig(c.Receipt.PublishStream, "").Validate(); err != nil {
+				return err
+			}
+			if err := validateCredentialRole(c.Receipt.PublishRole, "publisher"); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
-}
-
-func (c ApplicationConfig) validateRPCBindings(catalog *Catalog) error {
-	for _, wf := range catalog.sagaWorkflows {
-		for _, step := range wf.Steps {
-			kind := step.Kind
-			if kind == "" {
-				if step.LocalExecute != nil {
-					kind = saga.StepKindLocal
-				} else {
-					kind = saga.StepKindRemote
-				}
+		if c.Receipt.ReceiveStream != "" || c.Receipt.ReceiveConsumer != "" {
+			if err := natsjs.DefaultConsumerConfig(c.Receipt.ReceiveStream, c.Receipt.ReceiveConsumer, identity.Env).Validate(); err != nil {
+				return err
 			}
-			if kind != saga.StepKindRemote {
-				continue
-			}
-			transport := step.Transport
-			if transport == "" {
-				transport = saga.TransportMessage
-			}
-			if transport == saga.TransportRPC {
-				if _, ok := catalog.rpcInvokers[step.RPCBinding]; !ok {
-					return fmt.Errorf("%w: workflow %q step %q requires rpc binding %q",
-						saga.ErrMissingRPCBinding, wf.Name, step.Name, step.RPCBinding)
-				}
+			if err := validateCredentialRole(c.Receipt.ReceiveRole, "consumer"); err != nil {
+				return err
 			}
 		}
 	}

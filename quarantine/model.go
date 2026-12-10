@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// TableName 为 M1 持久化失败预算与隔离表名。
+	// TableName 为 持久化失败预算与隔离表名。
 	TableName = "sys_event_quarantine"
 
 	// CommandTableName 为受控重驱/处置命令的幂等与不可变审计表名。

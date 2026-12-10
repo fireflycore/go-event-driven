@@ -32,7 +32,7 @@ type Config struct {
 	GracePeriod      time.Duration
 }
 
-// DefaultConfig 返回符合 M1 约定的默认 Relay 配置（默认关闭自动清理，需显式设置 SentRetention 开启）。
+// DefaultConfig 返回默认 Relay 配置（默认关闭自动清理，需显式设置 SentRetention 开启）。
 func DefaultConfig() Config {
 	return Config{
 		BatchSize:        defaultBatchSize,

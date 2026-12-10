@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
 )
 
@@ -19,6 +21,7 @@ func (r *Runner) handlePoisonMessage(
 	ctx context.Context,
 	d Delivery,
 	scope string,
+	env *event.Envelope,
 	eventID string,
 	headers map[string]string,
 	reasonCode string,
@@ -38,6 +41,7 @@ func (r *Runner) handlePoisonMessage(
 		SafeHeaders:   headers,
 		ReasonCode:    reasonCode,
 		LastError:     cause.Error(),
+		OnQuarantined: r.quarantineResultWriter(scope, env, reasonCode, cause),
 	})
 	cancel()
 	if err != nil {
@@ -46,6 +50,7 @@ func (r *Runner) handlePoisonMessage(
 		r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
 		return
 	}
+
 	if r.hooks.OnQuarantined != nil {
 		r.hooks.OnQuarantined(ctx, d, decision, cause)
 	}
@@ -60,6 +65,7 @@ func (r *Runner) handleBusinessFailure(
 	ctx context.Context,
 	d Delivery,
 	scope string,
+	env *event.Envelope,
 	eventID string,
 	headers map[string]string,
 	reasonCode string,
@@ -84,6 +90,7 @@ func (r *Runner) handleBusinessFailure(
 			SafeHeaders:   headers,
 			ReasonCode:    reasonCode,
 			LastError:     cause.Error(),
+			OnQuarantined: r.quarantineResultWriter(scope, env, reasonCode, cause),
 		},
 		r.quarantineCfg.MaxBusinessFailures,
 		now.Add(nextDelay),
@@ -96,6 +103,7 @@ func (r *Runner) handleBusinessFailure(
 		return
 	}
 	if decision.ShouldTermAck {
+
 		if r.hooks.OnQuarantined != nil {
 			r.hooks.OnQuarantined(ctx, d, decision, cause)
 		}
@@ -124,5 +132,20 @@ func (r *Runner) termWithGrace(ctx context.Context, d Delivery) {
 func (r *Runner) reportFailure(ctx context.Context, d Delivery, stage string, err error) {
 	if r.hooks.OnFailure != nil {
 		r.hooks.OnFailure(ctx, d, stage, err)
+	}
+}
+
+// quarantineResultWriter 只在隔离存储提供的同一根事务内生成执行结果和回执。
+func (r *Runner) quarantineResultWriter(scope string, env *event.Envelope, reason string, cause error) func(context.Context) error {
+	if env == nil || env.EventID == "" {
+		return nil
+	}
+	return func(txCtx context.Context) error {
+		processor, err := inbox.NewTransactionalProcessor(r.txMgr, scope,
+			inbox.WithProcessorClock(r.now), inbox.WithReceiptOptions(r.receiptOpts))
+		if err != nil {
+			return err
+		}
+		return processor.RecordQuarantinedInTx(txCtx, env, reason, cause)
 	}
 }

@@ -28,7 +28,7 @@ type WorkerConfig struct {
 	GracePeriod   time.Duration
 }
 
-// DefaultWorkerConfig 返回 M1 默认隔离恢复 Worker 配置。
+// DefaultWorkerConfig 返回 默认隔离恢复 Worker 配置。
 func DefaultWorkerConfig() WorkerConfig {
 	return WorkerConfig{
 		BatchSize:     defaultWorkerBatchSize,

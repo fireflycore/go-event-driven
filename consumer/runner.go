@@ -10,22 +10,33 @@ import (
 	"github.com/fireflycore/go-event-driven/quarantine"
 )
 
-// Runner 实现 M1 首批受控 SNAPSHOT 事务型消费运行器。
-// 仅在业务投影变更与 sys_inbox DONE 同事务提交成功后才发送传输 ACK；
+// Runner 根据事件契约路由事务型消费回调，并管理处理、确认与隔离边界。
+// 仅在业务变更、执行结果和待发回执同事务提交成功后才发送传输 ACK；
 // 启用 quarantine 后，毒消息或超出业务失败预算时先在独立短事务提交 QUARANTINED，再执行 Term/ACK。
 type Runner struct {
-	source          Source
-	txMgr           inbox.TxExecutor
-	cfg             Config
-	routes          map[string]*compiledRoute
-	hooks           Hooks
-	now             func() time.Time
+	// source 为拉取消息的 JetStream PullConsumer 抽象源。
+	source Source
+	// txMgr 为独占根事务边界的 gormx 本地事务执行器。
+	txMgr inbox.TxExecutor
+	// cfg 为拉取批次、超时与重试退避配置。
+	cfg Config
+	// routes 按事件类型映射已编译的逻辑订阅路由。
+	routes map[string]*compiledRoute
+	// hooks 为消费管线各阶段的可观测回调集合。
+	hooks Hooks
+	// now 为统一 UTC 时钟函数。
+	now func() time.Time
+	// quarantineStore 为坏消息与重试耗尽消息的持久化隔离存储。
 	quarantineStore quarantine.IntakeStore
-	quarantineCfg   QuarantineConfig
-	quarantineSet   bool
+	// quarantineCfg 为隔离策略与重试预算配置。
+	quarantineCfg QuarantineConfig
+	// quarantineSet 标记是否启用了持久化隔离能力。
+	quarantineSet bool
+	// receiptOpts 为同事务写入业务回执的运行身份配置。
+	receiptOpts inbox.ReceiptOptions
 }
 
-// NewRunner 装配并校验全部订阅能力门控与来源白名单。
+// NewRunner 装配并校验订阅能力、事件语义、环境与路由绑定。
 // 构造不自动迁移数据库，也不自动创建 Broker Consumer。
 func NewRunner(
 	source Source,
@@ -77,11 +88,10 @@ func NewRunner(
 		if err != nil {
 			return nil, err
 		}
-		// 严格区分能力声明与实际装配的执行器：当前 Runner 支持 SNAPSHOT、COMMAND（带 Saga 仲裁）与 REPLY（带 Saga 编排器）+ TRANSACTIONAL。
 		switch desc.Semantics {
-		case event.SemanticsSnapshot, event.SemanticsCommand, event.SemanticsReply:
+		case event.SemanticsSnapshot, event.SemanticsAppendFact, event.SemanticsDelta, event.SemanticsInvalidation:
 		default:
-			return nil, fmt.Errorf("%w: semantics %q is not yet wired with a recovery executor in this runner",
+			return nil, fmt.Errorf("%w: semantics %q is not enabled in this runner",
 				ErrHandlerModeNotEnabled, desc.Semantics)
 		}
 		if b.Subscription.HandlerMode != event.HandlerModeTransactional {
@@ -91,36 +101,29 @@ func NewRunner(
 		if err := event.ValidateRouteSlot("allowed_env", b.AllowedEnv); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidBinding, err)
 		}
-		if len(b.AllowedSourceAppIDs) == 0 {
-			return nil, fmt.Errorf("%w: allowed_source_app_ids is required for %q", ErrInvalidBinding, b.Subscription.EventType)
-		}
-		allowed := make(map[string]struct{}, len(b.AllowedSourceAppIDs))
-		for _, src := range b.AllowedSourceAppIDs {
-			if err := event.ValidateRouteSlot("allowed_source_app_id", src); err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrInvalidBinding, err)
-			}
-			allowed[src] = struct{}{}
-		}
-		if b.Handler == nil {
+		resolvedHandler := b.resolveResultHandler()
+		if resolvedHandler == nil {
 			return nil, fmt.Errorf("%w: handler is required for %q", ErrInvalidBinding, b.Subscription.EventType)
 		}
 		if _, dup := r.routes[desc.EventType]; dup {
 			return nil, fmt.Errorf("%w: %q", ErrDuplicateBinding, desc.EventType)
 		}
 
+		procOpts := []inbox.ProcessorOption{inbox.WithProcessorClock(r.now)}
+		procOpts = append(procOpts, inbox.WithReceiptOptions(r.receiptOpts))
 		proc, err := inbox.NewTransactionalProcessor(
 			txMgr,
 			b.Subscription.ConsumerScope,
-			inbox.WithProcessorClock(r.now),
+			procOpts...,
 		)
 		if err != nil {
 			return nil, err
 		}
 		r.routes[desc.EventType] = &compiledRoute{
-			desc:           desc,
-			binding:        b,
-			allowedSources: allowed,
-			processor:      proc,
+			desc:      desc,
+			binding:   b,
+			handler:   resolvedHandler,
+			processor: proc,
 		}
 	}
 

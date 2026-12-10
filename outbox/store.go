@@ -2,11 +2,15 @@ package outbox
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/gormx/tx"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Outbox 定义面向业务层（UseCase）的最小可靠事件发布接口。
@@ -48,10 +52,14 @@ func WithClock(now func() time.Time) StoreOption {
 // Store 是基于 gormx/tx 与 PostgreSQL sys_outbox 的事务 Outbox 存储实现。
 // 构造 Store 不会访问数据库，也不会执行 AutoMigrate。
 type Store struct {
-	tx       TxAccessor
-	builder  *event.Builder
+	// tx 为获取活跃根事务句柄并注册 AfterCommit 的 gormx 事务访问器。
+	tx TxAccessor
+	// builder 为校验与冻结事件信封及 Subject 的构建器。
+	builder *event.Builder
+	// notifier 为根事务提交成功后非阻塞唤醒 Relay 的通知器。
 	notifier Notifier
-	now      func() time.Time
+	// now 为统一 UTC 时钟函数。
+	now func() time.Time
 }
 
 var (
@@ -85,21 +93,31 @@ func NewStore(txAccessor TxAccessor, builder *event.Builder, opts ...StoreOption
 
 // Append 在活跃本地事务内构建事件并写入 sys_outbox，在最外层事务成功提交后发送非阻塞唤醒信号。
 func (s *Store) Append(txCtx context.Context, eventType string, payload []byte, opts ...AppendOption) error {
+	_, err := s.AppendWithID(txCtx, eventType, payload, opts...)
+	return err
+}
+
+// AppendWithID 在活跃本地事务内构建并持久化事件，返回稳定不可变的 event_id。
+// 同 event_id 重复写入时核验 content_digest：相同内容幂等成功，不同内容返回 ErrEventContentConflict。
+func (s *Store) AppendWithID(txCtx context.Context, eventType string, payload []byte, opts ...AppendOption) (string, error) {
 	if s == nil || s.tx == nil {
-		return ErrNilTxAccessor
+		return "", ErrNilTxAccessor
 	}
 	if s.builder == nil {
-		return ErrNilBuilder
+		return "", ErrNilBuilder
 	}
 	input, err := buildInputFromOptions(opts)
 	if err != nil {
-		return err
+		return "", err
 	}
 	prepared, err := s.builder.Build(eventType, payload, input)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return s.AppendPrepared(txCtx, prepared)
+	if err := s.AppendPrepared(txCtx, prepared); err != nil {
+		return "", err
+	}
+	return prepared.EventID, nil
 }
 
 // AppendPrepared 核验已构建的 PreparedEvent 未被篡改后，在当前活跃本地事务中写入 sys_outbox 并注册提交后唤醒。
@@ -123,8 +141,25 @@ func (s *Store) AppendPrepared(txCtx context.Context, prepared *event.PreparedEv
 		return err
 	}
 
-	if err := txDB.Create(rec).Error; err != nil {
-		return err
+	res := txDB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoNothing: true,
+	}).Create(rec)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		var existing struct {
+			ContentDigest string `gorm:"column:content_digest"`
+			Subject       string `gorm:"column:subject"`
+		}
+		if err := txDB.Raw(`SELECT content_digest, subject FROM sys_outbox WHERE id = ?`, rec.ID).Scan(&existing).Error; err != nil {
+			return fmt.Errorf("outbox: check existing event %s: %w", rec.ID, err)
+		}
+		if existing.ContentDigest != rec.ContentDigest || existing.Subject != rec.Subject {
+			return fmt.Errorf("%w: event_id=%s", ErrEventContentConflict, rec.ID)
+		}
+		return nil
 	}
 
 	if s.notifier != nil {
@@ -137,4 +172,64 @@ func (s *Store) AppendPrepared(txCtx context.Context, prepared *event.PreparedEv
 	}
 
 	return nil
+}
+
+// GetByEventID 按稳定 event_id 查询持久化发布记录（包含已送达 Broker 的不可变发布事实）。
+func GetByEventID(ctx context.Context, db *sql.DB, eventID string) (Record, error) {
+	if db == nil {
+		return Record{}, errors.New("outbox: nil sql.DB")
+	}
+	if err := event.ValidateEventID(eventID); err != nil {
+		return Record{}, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var rec Record
+	var status string
+	var lockedUntil sql.NullTime
+	var sentAt sql.NullTime
+	err := db.QueryRowContext(ctx, `
+		SELECT id, subject, event_type, payload_version, source_service, source_instance, source_region,
+		       aggregate_type, aggregate_id, aggregate_version, content_digest, envelope_bytes,
+		       status, claim_token, retry_count, next_retry_at, locked_until, last_error, created_at, sent_at
+		FROM sys_outbox
+		WHERE id = $1`, eventID).Scan(
+		&rec.ID,
+		&rec.Subject,
+		&rec.EventType,
+		&rec.PayloadVersion,
+		&rec.SourceService,
+		&rec.SourceInstance,
+		&rec.SourceRegion,
+		&rec.AggregateType,
+		&rec.AggregateID,
+		&rec.AggregateVersion,
+		&rec.ContentDigest,
+		&rec.EnvelopeBytes,
+		&status,
+		&rec.ClaimToken,
+		&rec.RetryCount,
+		&rec.NextRetryAt,
+		&lockedUntil,
+		&rec.LastError,
+		&rec.CreatedAt,
+		&sentAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Record{}, ErrNotFound
+		}
+		return Record{}, fmt.Errorf("outbox: query event %s: %w", eventID, err)
+	}
+	rec.Status = Status(status)
+	if lockedUntil.Valid {
+		t := lockedUntil.Time.UTC()
+		rec.LockedUntil = &t
+	}
+	if sentAt.Valid {
+		t := sentAt.Time.UTC()
+		rec.SentAt = &t
+	}
+	return rec, nil
 }

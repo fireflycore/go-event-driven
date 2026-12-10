@@ -66,7 +66,7 @@ var (
 	// ErrEnvelopeMismatch 表示 Envelope、EventDescriptor 与 Subject 之间的身份或路由不一致。
 	ErrEnvelopeMismatch = errors.New("event: envelope does not match descriptor or subject")
 
-	// ErrUnsupportedSemantics 表示当前阶段不支持所请求的消费语义（例如 M1 禁用 DELTA 订阅）。
+	// ErrUnsupportedSemantics 表示当前阶段不支持所请求的消费语义。
 	ErrUnsupportedSemantics = errors.New("event: consumption semantics not supported in current milestone")
 
 	// ErrMissingCapability 表示订阅缺少所声明语义、Handler 模式或有限 MaxDeliver 必需的恢复能力。

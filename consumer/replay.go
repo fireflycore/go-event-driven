@@ -54,12 +54,9 @@ func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) e
 	if parts.Env != route.binding.AllowedEnv {
 		return fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.binding.AllowedEnv)
 	}
-	if _, trusted := route.allowedSources[parts.ProviderAppID]; !trusted {
-		return fmt.Errorf("%w: provider_app_id %q not in allowed list", ErrUntrustedOrigin, parts.ProviderAppID)
-	}
 
 	procCtx, procCancel := context.WithTimeout(ctx, r.cfg.ProcessTimeout)
 	defer procCancel()
-	_, err = route.processor.Process(procCtx, env, route.binding.Handler)
+	_, err = route.processor.ProcessRedriveWithResult(procCtx, env, route.handler)
 	return err
 }

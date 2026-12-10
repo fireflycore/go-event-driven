@@ -17,6 +17,7 @@ import (
 	"github.com/fireflycore/go-micro/app"
 	"github.com/fireflycore/go-micro/logger"
 	"github.com/fireflycore/go-micro/service"
+	"go.opentelemetry.io/otel/codes"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -326,14 +327,6 @@ func (f fakeQuarantineCounter) CountOpen(context.Context) (int64, error) {
 	return f.open, nil
 }
 
-type fakeSagaManualCounter struct {
-	count int64
-}
-
-func (f fakeSagaManualCounter) CountManualRequired(context.Context) (int64, error) {
-	return f.count, nil
-}
-
 type fakeConsumerInspector struct {
 	stats natsjs.ConsumerStats
 }
@@ -363,15 +356,13 @@ func TestMetricsAndHooks(t *testing.T) {
 		},
 		InboxCounter: fakeInboxCounter{
 			counts: map[inbox.Status]int64{
-				inbox.StatusUnknown: 3,
-				inbox.StatusDone:    100,
+				inbox.StatusUnknown:   3,
+				inbox.StatusUncertain: 2,
+				inbox.StatusSucceeded: 100,
 			},
 		},
 		Quarantine: fakeQuarantineCounter{
 			open: 4,
-		},
-		SagaManualRequired: fakeSagaManualCounter{
-			count: 2,
 		},
 		Consumers: map[string]ConsumerStatsInspector{
 			"snapshot": fakeConsumerInspector{
@@ -397,7 +388,7 @@ func TestMetricsAndHooks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectOnce failed: %v", err)
 	}
-	if snap.OutboxPending != 5 || snap.OutboxSending != 2 || snap.OutboxDead != 1 || snap.InboxUnknown != 3 || snap.Quarantine != 4 || snap.SagaManualRequired != 2 {
+	if snap.OutboxPending != 5 || snap.OutboxSending != 2 || snap.OutboxDead != 1 || snap.InboxUnknown != 5 || snap.Quarantine != 4 {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
 
@@ -469,17 +460,51 @@ func TestMetricsAndHooks(t *testing.T) {
 	if floatGauges["consumer_oldest_unacked_age"] != 15 {
 		t.Fatalf("expected consumer_oldest_unacked_age=15, got %v", floatGauges["consumer_oldest_unacked_age"])
 	}
-	if intGauges["inbox_unknown_count"] != 3 {
-		t.Fatalf("expected inbox_unknown_count=3, got %d", intGauges["inbox_unknown_count"])
+	if intGauges["inbox_unknown_count"] != 5 {
+		t.Fatalf("expected inbox_unknown_count=5, got %d", intGauges["inbox_unknown_count"])
 	}
 	if intGauges["quarantine_open_count"] != 4 {
 		t.Fatalf("expected quarantine_open_count=4, got %d", intGauges["quarantine_open_count"])
 	}
-	if intGauges["saga_manual_required_count"] != 2 {
-		t.Fatalf("expected saga_manual_required_count=2, got %d", intGauges["saga_manual_required_count"])
+	if _, exists := intGauges["saga_manual_required_count"]; exists {
+		t.Fatal("saga_manual_required_count metric must be removed from pure event bus")
 	}
 	if intSums["event_relay_published_total"] != 1 || intSums["event_consumer_processed_total"] != 1 || intSums["event_quarantine_resolved_total"] != 1 {
 		t.Fatalf("unexpected counter sums: %+v", intSums)
+	}
+}
+
+func TestStructuredHandlerTracingMatchesExecutionOutcome(t *testing.T) {
+	for _, outcome := range []event.ExecutionOutcome{
+		event.OutcomeSucceeded,
+		event.OutcomeRejected,
+		event.OutcomeRetryableError,
+		event.OutcomeUncertain,
+	} {
+		t.Run(string(outcome), func(t *testing.T) {
+			exporter := tracetest.NewInMemoryExporter()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+			defer func() { _ = provider.Shutdown(context.Background()) }()
+			handler, err := WrapResultHandler("billing.charge", func(context.Context, *event.Envelope) (event.HandlerResult, error) {
+				return event.HandlerResult{
+					Outcome:    outcome,
+					ResultCode: "BUSINESS_RESULT",
+					Summary:    "business result",
+				}, nil
+			}, WithConsumerTracer(provider.Tracer(TracerName)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, handlerErr := handler(context.Background(), nil)
+			failed := outcome != event.OutcomeSucceeded
+			if (handlerErr != nil) != failed || result.Outcome != outcome || result.ResultCode != "BUSINESS_RESULT" {
+				t.Fatalf("handler result changed: %+v %v", result, handlerErr)
+			}
+			spans := exporter.GetSpans()
+			if len(spans) != 1 || (spans[0].Status.Code == codes.Error) != failed {
+				t.Fatalf("trace contradicts execution outcome: %+v", spans)
+			}
+		})
 	}
 }
 

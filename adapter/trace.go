@@ -77,6 +77,28 @@ func WrapTransactionalHandler(
 	handler inbox.TransactionalHandler,
 	opts ...TraceOption,
 ) (inbox.TransactionalHandler, error) {
+	if handler == nil {
+		return nil, ErrNilHandler
+	}
+	wrapped, err := WrapResultHandler(consumerScope, func(txCtx context.Context, env *event.Envelope) (event.HandlerResult, error) {
+		return event.HandlerResult{}, handler(txCtx, env)
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return func(txCtx context.Context, env *event.Envelope) error {
+		_, err := wrapped(txCtx, env)
+		return err
+	}, nil
+}
+
+// WrapResultHandler 在注册时为结构化结果处理器装配异步 Trace Link。
+// 结果分类与事务执行器一致，返回非成功 Outcome 时也记录错误 Span。
+func WrapResultHandler(
+	consumerScope string,
+	handler inbox.ResultHandler,
+	opts ...TraceOption,
+) (inbox.ResultHandler, error) {
 	scope := strings.TrimSpace(consumerScope)
 	if scope == "" || strings.ContainsAny(scope, " \t\r\n") {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidConsumerScope, consumerScope)
@@ -91,7 +113,7 @@ func WrapTransactionalHandler(
 		}
 	}
 
-	return func(txCtx context.Context, env *event.Envelope) error {
+	return func(txCtx context.Context, env *event.Envelope) (event.HandlerResult, error) {
 		tracer := cfg.tracer
 		if tracer == nil {
 			tracer = otel.Tracer(TracerName)
@@ -135,11 +157,14 @@ func WrapTransactionalHandler(
 		spanCtx, span := tracer.Start(txCtx, spanName, startOpts...)
 		defer span.End()
 
-		if err := handler(spanCtx, env); err != nil {
+		result, err := handler(spanCtx, env)
+		if err == nil {
+			err = event.HandlerResultError(result)
+		}
+		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
-			return err
 		}
-		return nil
+		return result, err
 	}, nil
 }

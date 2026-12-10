@@ -11,14 +11,12 @@ type ConsumptionSemantics string
 const (
 	// SemanticsSnapshot 表示完整状态快照，可按完整聚合键执行单调版本 CAS 覆盖。
 	SemanticsSnapshot ConsumptionSemantics = "SNAPSHOT"
-	// SemanticsDelta 表示单次增量差异；首批 M1 保留描述但拒绝订阅装配。
+	// SemanticsAppendFact 表示追加型业务事实，默认不套用 SNAPSHOT 跳旧版本过滤。
+	SemanticsAppendFact ConsumptionSemantics = "APPEND_FACT"
+	// SemanticsDelta 表示单次增量差异；需要显式声明增量缺口处理能力。
 	SemanticsDelta ConsumptionSemantics = "DELTA"
-	// SemanticsInvalidation 表示失效通知；仅在绑定满足水位与版本 CAS 的业务快照端口后允许订阅。
+	// SemanticsInvalidation 表示失效通知；需绑定满足水位与版本 CAS 的业务快照端口。
 	SemanticsInvalidation ConsumptionSemantics = "INVALIDATION"
-	// SemanticsCommand 表示事务/流程步骤执行、补偿或查证意图消息；消费端须绑定持久化步骤仲裁，不套用 SNAPSHOT 旧版本跳过规则。
-	SemanticsCommand ConsumptionSemantics = "COMMAND"
-	// SemanticsReply 表示事务/流程步骤执行、补偿或查证结果回传消息；消费端须绑定持久化编排器核验并推进状态机，不套用 SNAPSHOT 旧版本跳过规则。
-	SemanticsReply ConsumptionSemantics = "REPLY"
 )
 
 // ScopePolicy 限制某类事件允许使用的事实作用域。
@@ -71,14 +69,12 @@ type EventDescriptor struct {
 	MinAggregateKeyParts int
 }
 
-// RequiresOrder 返回该事件是否带有顺序/版本语义。
-// SNAPSHOT、DELTA 与 INVALIDATION 依赖聚合状态单调版本；COMMAND 与 REPLY 亦要求正数尝试/状态序号（>= 1）以保持信封兼容。
+// RequiresOrder 返回该事件是否带有聚合单调版本语义。
+// APPEND_FACT 不强行套用 SNAPSHOT 跳旧规则，允许聚合版本为 0 或递增序号。
 func (d EventDescriptor) RequiresOrder() bool {
 	return d.Semantics == SemanticsSnapshot ||
 		d.Semantics == SemanticsDelta ||
-		d.Semantics == SemanticsInvalidation ||
-		d.Semantics == SemanticsCommand ||
-		d.Semantics == SemanticsReply
+		d.Semantics == SemanticsInvalidation
 }
 
 // Validate 校验 EventDescriptor 自身的完整性与路由一致性。
@@ -99,7 +95,7 @@ func (d EventDescriptor) Validate() error {
 		return fmt.Errorf("%w: schema_digest must not contain whitespace", ErrInvalidDescriptor)
 	}
 	switch d.Semantics {
-	case SemanticsSnapshot, SemanticsDelta, SemanticsInvalidation, SemanticsCommand, SemanticsReply:
+	case SemanticsSnapshot, SemanticsAppendFact, SemanticsDelta, SemanticsInvalidation:
 	default:
 		return fmt.Errorf("%w: unsupported semantics %q", ErrInvalidDescriptor, d.Semantics)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/fireflycore/go-event-driven/event"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // FailureInput 描述一次可记录的消费失败或毒消息隔离输入。
@@ -24,6 +25,8 @@ type FailureInput struct {
 	SafeHeaders   map[string]string
 	ReasonCode    string
 	LastError     string
+	// OnQuarantined 在隔离终态的同一根事务内保存执行结果和待发回执；失败则整笔隔离回滚。
+	OnQuarantined func(txCtx context.Context) error
 }
 
 // FailureDecision 描述独立短事务记录失败预算或毒消息后的最终隔离决策。
@@ -183,153 +186,96 @@ func (s *PGStore) recordFailure(
 		}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return FailureDecision{}, fmt.Errorf("quarantine: begin record failure tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	// 先查锁已有记录（或插入新记录），严禁相同恢复键携带不同摘要时覆盖。
-	newID, err := event.NewEventID()
-	if err != nil {
-		return FailureDecision{}, err
-	}
-	initialStatus := StatusRetryPending
-	if forceQuarantine || maxFailures <= 1 {
-		initialStatus = StatusQuarantined
-		nextRetryPtr = nil
-	}
-
-	var insertedID string
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO sys_event_quarantine (
-			id,
-			consumer_scope,
-			recovery_key,
-			event_id,
-			origin_ref,
-			subject,
-			raw_payload,
-			safe_headers,
-			payload_digest,
-			reason_code,
-			status,
-			failure_count,
-			next_retry_at,
-			last_error,
-			created_at,
-			updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,1,$12,$13,$14,$14)
-		ON CONFLICT (consumer_scope, recovery_key) DO NOTHING
-		RETURNING id`,
-		newID,
-		in.ConsumerScope,
-		recoveryKey,
-		eventIDPtr,
-		in.OriginRef,
-		in.Subject,
-		rawPayload,
-		safeHeadersJSON,
-		digest,
-		in.ReasonCode,
-		string(initialStatus),
-		nextRetryPtr,
-		lastErr,
-		now,
-	).Scan(&insertedID)
-	if err == nil {
-		if err := tx.Commit(); err != nil {
-			return FailureDecision{}, fmt.Errorf("quarantine: commit initial failure record: %w", err)
+	var decision FailureDecision
+	err = s.manager.InRootTx(ctx, func(txCtx context.Context) error {
+		db, err := s.manager.TxDB(txCtx)
+		if err != nil {
+			return err
 		}
-		return FailureDecision{
-			RecordID:      insertedID,
+		newID, err := event.NewEventID()
+		if err != nil {
+			return err
+		}
+		initialStatus := StatusRetryPending
+		if forceQuarantine || maxFailures <= 1 {
+			initialStatus = StatusQuarantined
+			nextRetryPtr = nil
+		}
+		seed := Record{
+			ID:            newID,
+			ConsumerScope: in.ConsumerScope,
+			RecoveryKey:   recoveryKey,
+			EventID:       eventIDPtr,
+			OriginRef:     in.OriginRef,
+			Subject:       in.Subject,
+			RawPayload:    rawPayload,
+			SafeHeaders:   string(safeHeadersJSON),
+			PayloadDigest: digest,
+			ReasonCode:    in.ReasonCode,
+			Status:        initialStatus,
+			FailureCount:  1,
+			NextRetryAt:   nextRetryPtr,
+			LastError:     lastErr,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		res := db.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "consumer_scope"}, {Name: "recovery_key"}},
+			DoNothing: true,
+		}).Create(&seed)
+		if res.Error != nil {
+			return res.Error
+		}
+		decision = FailureDecision{
+			RecordID:      seed.ID,
 			RecoveryKey:   recoveryKey,
 			Status:        initialStatus,
 			FailureCount:  1,
-			AlreadyTaken:  false,
 			ShouldTermAck: initialStatus == StatusQuarantined,
-		}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return FailureDecision{}, fmt.Errorf("quarantine: insert failure record: %w", err)
-	}
-
-	// 记录已存在：行锁核验载荷摘要与当前状态（首次失败已留存输入，后续仅更新状态/诊断）。
-	var existingID, existingStatus, existingDigest string
-	var existingFailures int32
-	if err := tx.QueryRowContext(ctx, `
-		SELECT id, status, payload_digest, failure_count
-		FROM sys_event_quarantine
-		WHERE consumer_scope = $1
-		  AND recovery_key = $2
-		FOR UPDATE`,
-		in.ConsumerScope,
-		recoveryKey,
-	).Scan(&existingID, &existingStatus, &existingDigest, &existingFailures); err != nil {
-		return FailureDecision{}, fmt.Errorf("quarantine: lock existing failure record: %w", err)
-	}
-	if existingDigest != digest {
-		return FailureDecision{}, fmt.Errorf("%w: scope=%q key=%q stored=%s incoming=%s",
-			ErrPayloadDigestMismatch, in.ConsumerScope, recoveryKey, existingDigest, digest)
-	}
-
-	curStatus := Status(existingStatus)
-	if curStatus == StatusQuarantined || curStatus == StatusRetrying || curStatus == StatusResolved {
-		// 已被持久化接管（例如上次 Term/ACK 丢失导致重投）：跳过重复搬运，允许直接 Term/ACK。
-		if err := tx.Commit(); err != nil {
-			return FailureDecision{}, fmt.Errorf("quarantine: commit takeover check: %w", err)
 		}
-		return FailureDecision{
-			RecordID:      existingID,
-			RecoveryKey:   recoveryKey,
-			Status:        curStatus,
-			FailureCount:  existingFailures,
-			AlreadyTaken:  true,
-			ShouldTermAck: true,
-		}, nil
+		if res.RowsAffected == 0 {
+			var existing Record
+			if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("consumer_scope = ? AND recovery_key = ?", in.ConsumerScope, recoveryKey).First(&existing).Error; err != nil {
+				return err
+			}
+			if existing.PayloadDigest != digest {
+				return fmt.Errorf("%w: scope=%q key=%q", ErrPayloadDigestMismatch, in.ConsumerScope, recoveryKey)
+			}
+			decision.RecordID, decision.Status, decision.FailureCount = existing.ID, existing.Status, existing.FailureCount
+			if existing.Status == StatusQuarantined || existing.Status == StatusRetrying || existing.Status == StatusResolved {
+				decision.AlreadyTaken, decision.ShouldTermAck = true, true
+			} else {
+				decision.FailureCount++
+				decision.Status = StatusRetryPending
+				if forceQuarantine || decision.FailureCount >= maxFailures {
+					decision.Status = StatusQuarantined
+					nextRetryPtr = nil
+				}
+				if err := db.Model(&Record{}).Where("id = ?", existing.ID).Updates(map[string]any{
+					"failure_count": decision.FailureCount,
+					"status":        string(decision.Status),
+					"reason_code":   in.ReasonCode,
+					"next_retry_at": nextRetryPtr,
+					"last_error":    lastErr,
+					"updated_at":    now,
+				}).Error; err != nil {
+					return err
+				}
+				decision.ShouldTermAck = decision.Status == StatusQuarantined
+			}
+		}
+		if decision.Status == StatusQuarantined && in.OnQuarantined != nil {
+			if err := in.OnQuarantined(txCtx); err != nil {
+				return fmt.Errorf("quarantine: persist result and receipt: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return FailureDecision{}, err
 	}
-
-	// 当前为 RETRY_PENDING：递增失败计数，超预算或强制隔离则转 QUARANTINED。
-	nextFailures := existingFailures + 1
-	targetStatus := StatusRetryPending
-	if forceQuarantine || nextFailures >= maxFailures {
-		targetStatus = StatusQuarantined
-		nextRetryPtr = nil
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE sys_event_quarantine
-		SET failure_count = $1,
-		    status = $2,
-		    reason_code = $3,
-		    next_retry_at = $4,
-		    last_error = $5,
-		    updated_at = $6
-		WHERE id = $7
-		  AND status = 'RETRY_PENDING'`,
-		nextFailures,
-		string(targetStatus),
-		in.ReasonCode,
-		nextRetryPtr,
-		lastErr,
-		now,
-		existingID,
-	); err != nil {
-		return FailureDecision{}, fmt.Errorf("quarantine: update failure budget: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return FailureDecision{}, fmt.Errorf("quarantine: commit failure budget update: %w", err)
-	}
-	return FailureDecision{
-		RecordID:      existingID,
-		RecoveryKey:   recoveryKey,
-		Status:        targetStatus,
-		FailureCount:  nextFailures,
-		AlreadyTaken:  false,
-		ShouldTermAck: targetStatus == StatusQuarantined,
-	}, nil
+	return decision, nil
 }
 
 // ResolveRetryPendingInTx 在业务与 Inbox 同一个本地事务内，将尚处于 RETRY_PENDING 的失败预算记录 CAS 核销为 RESOLVED。

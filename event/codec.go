@@ -35,7 +35,7 @@ func ValidateEnvelope(env *Envelope) error {
 	if strings.TrimSpace(env.AggregateID) == "" || strings.ContainsAny(env.AggregateID, " \t\r\n") {
 		return fmt.Errorf("%w: aggregate_id is required without whitespace", ErrInvalidAggregate)
 	}
-	if err := ValidateAggregateVersion(env.AggregateVersion, true); err != nil {
+	if err := ValidateAggregateVersion(env.AggregateVersion, false); err != nil {
 		return err
 	}
 	if _, err := ToSignedVersion(env.BaseVersion); err != nil {

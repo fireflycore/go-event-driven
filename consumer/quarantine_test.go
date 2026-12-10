@@ -136,8 +136,7 @@ func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 						MaxDeliver: -1,
 					},
 				},
-				AllowedEnv:          "it_m1",
-				AllowedSourceAppIDs: []string{"firefly_it"},
+				AllowedEnv: "it_m1",
 				Handler: func(context.Context, *event.Envelope) error {
 					handlerCalls++
 					return handlerErr

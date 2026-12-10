@@ -31,9 +31,12 @@ func WithOutboxTracer(tracer trace.Tracer) OutboxAdapterOption {
 // OutboxAdapter 是面向业务 UseCase 的透明 outbox.Outbox 桥接适配器：
 // 在不向业务层泄漏 go-micro 与 OTel 细节的前提下，自动完成可信归因提取、部署身份核对与 Producer Span 记录。
 type OutboxAdapter struct {
-	base                 outbox.Outbox
+	// base 为底层基于 gormx/tx 的事务 Outbox 存储端口。
+	base outbox.Outbox
+	// expectedServiceAppID 为启用服务身份核对时的期望部署服务名。
 	expectedServiceAppID string
-	tracer               trace.Tracer
+	// tracer 为记录事件发布 Span 的 OTel Tracer。
+	tracer trace.Tracer
 }
 
 var _ outbox.Outbox = (*OutboxAdapter)(nil)
@@ -57,14 +60,20 @@ func NewOutboxAdapter(base outbox.Outbox, opts ...OutboxAdapterOption) (*OutboxA
 // Append 在保留 gormx/tx 活跃事务上下文的同时，开启 Producer Span 并注入来自 service.Context 的默认可信归因。
 // 调用方显式传入的 AppendOption（如 WithCorrelationID、WithCausationID 等）位于默认归因之后，可精准补充或覆盖。
 func (a *OutboxAdapter) Append(txCtx context.Context, eventType string, payload []byte, opts ...outbox.AppendOption) error {
+	_, err := a.AppendWithID(txCtx, eventType, payload, opts...)
+	return err
+}
+
+// AppendWithID 在活跃本地事务内写入 Outbox 并返回稳定 event_id。
+func (a *OutboxAdapter) AppendWithID(txCtx context.Context, eventType string, payload []byte, opts ...outbox.AppendOption) (string, error) {
 	if a == nil || a.base == nil {
-		return ErrNilOutbox
+		return "", ErrNilOutbox
 	}
 	if txCtx == nil {
 		txCtx = context.Background()
 	}
 	if err := VerifyServiceAppMatch(txCtx, a.expectedServiceAppID); err != nil {
-		return err
+		return "", err
 	}
 
 	tracer := a.tracer
@@ -88,10 +97,21 @@ func (a *OutboxAdapter) Append(txCtx context.Context, eventType string, payload 
 	combined = append(combined, AppendOptionFromContext(spanCtx))
 	combined = append(combined, opts...)
 
+	if idAppender, ok := a.base.(interface {
+		AppendWithID(context.Context, string, []byte, ...outbox.AppendOption) (string, error)
+	}); ok {
+		id, err := idAppender.AppendWithID(spanCtx, eventType, payload, combined...)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			return "", err
+		}
+		return id, nil
+	}
 	if err := a.base.Append(spanCtx, eventType, payload, combined...); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
-		return err
+		return "", err
 	}
-	return nil
+	return "", nil
 }

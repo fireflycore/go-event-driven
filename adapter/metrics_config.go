@@ -9,7 +9,6 @@ import (
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
-	"github.com/fireflycore/go-event-driven/saga"
 	"github.com/fireflycore/go-micro/logger"
 	"go.opentelemetry.io/otel/metric"
 )
@@ -39,41 +38,48 @@ type ConsumerStatsInspector interface {
 	InspectStats(ctx context.Context) (natsjs.ConsumerStats, error)
 }
 
-// SagaManualRequiredCounter 抽象只读 Saga 待人工处理实例数统计能力（*saga.Orchestrator 直接实现）。
-type SagaManualRequiredCounter interface {
-	CountManualRequired(ctx context.Context) (int64, error)
-}
-
 var (
-	_ OutboxStatusCounter       = (*outbox.PGQueue)(nil)
-	_ QuarantineOpenCounter     = (*quarantine.PGStore)(nil)
-	_ ConsumerStatsInspector    = (*natsjs.PullConsumer)(nil)
-	_ SagaManualRequiredCounter = (*saga.Orchestrator)(nil)
+	_ OutboxStatusCounter    = (*outbox.PGQueue)(nil)
+	_ QuarantineOpenCounter  = (*quarantine.PGStore)(nil)
+	_ ConsumerStatsInspector = (*natsjs.PullConsumer)(nil)
 )
 
 // MetricsSnapshot 表示最近一次后台采样得到的核心观测指标快照。
 type MetricsSnapshot struct {
-	CollectedAt        time.Time                       `json:"collected_at"`
-	OutboxPending      int64                           `json:"outbox_pending_count"`
-	OutboxSending      int64                           `json:"outbox_sending_count"`
-	OutboxDead         int64                           `json:"outbox_dead_count"`
-	InboxUnknown       int64                           `json:"inbox_unknown_count"`
-	Quarantine         int64                           `json:"quarantine_open_count"`
-	SagaManualRequired int64                           `json:"saga_manual_required_count"`
-	Consumers          map[string]natsjs.ConsumerStats `json:"consumers,omitempty"`
+	// CollectedAt 为本次采样完成的 UTC 时间戳。
+	CollectedAt time.Time `json:"collected_at"`
+	// OutboxPending 为待投递（PENDING）状态的 Outbox 记录数。
+	OutboxPending int64 `json:"outbox_pending_count"`
+	// OutboxSending 为投递中（SENDING）状态的 Outbox 记录数。
+	OutboxSending int64 `json:"outbox_sending_count"`
+	// OutboxDead 为死信（DEAD）状态的 Outbox 记录数。
+	OutboxDead int64 `json:"outbox_dead_count"`
+	// InboxUnknown 为执行结果未明（UNKNOWN/UNCERTAIN）状态的 Inbox 记录数。
+	InboxUnknown int64 `json:"inbox_unknown_count"`
+	// Quarantine 为尚未解决的隔离记录总数。
+	Quarantine int64 `json:"quarantine_open_count"`
+	// Consumers 按订阅组名汇总 NATS JetStream Consumer 滞后与待确认统计。
+	Consumers map[string]natsjs.ConsumerStats `json:"consumers,omitempty"`
 }
 
 // MetricsConfig 配置 OTel 核心指标注册与周期采样参数。
 type MetricsConfig struct {
-	Meter              metric.Meter
-	CollectInterval    time.Duration
-	CollectTimeout     time.Duration
-	Logger             *logger.ServerLogger
-	OutboxCounter      OutboxStatusCounter
-	InboxCounter       InboxStatusCounter
-	Quarantine         QuarantineOpenCounter
-	SagaManualRequired SagaManualRequiredCounter
-	Consumers          map[string]ConsumerStatsInspector
+	// Meter 为注册 OTel 指标使用的 Meter（为空时取全局 MeterProvider）。
+	Meter metric.Meter
+	// CollectInterval 为后台指标轮询采样周期。
+	CollectInterval time.Duration
+	// CollectTimeout 为单次指标采样的超时上限。
+	CollectTimeout time.Duration
+	// Logger 为采样失败时输出警告日志的记录器。
+	Logger *logger.ServerLogger
+	// OutboxCounter 为 Outbox 状态只读计数器。
+	OutboxCounter OutboxStatusCounter
+	// InboxCounter 为 Inbox 状态只读计数器。
+	InboxCounter InboxStatusCounter
+	// Quarantine 为未解决隔离记录只读计数器。
+	Quarantine QuarantineOpenCounter
+	// Consumers 按订阅组名映射只读 Consumer 滞后检查器。
+	Consumers map[string]ConsumerStatsInspector
 }
 
 func (c MetricsConfig) withDefaults() MetricsConfig {

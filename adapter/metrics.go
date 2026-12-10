@@ -11,30 +11,45 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-// Metrics 注册并维护 M1 规定的 6 项核心观测指标（含 Stream 留存余量）与运行期事件计数器。
+// Metrics 注册并维护发布、消费、执行未明、隔离和 Stream 留存余量指标。
 // 通过独立周期采样更新内存快照，供 OTel ObservableGauge / Prometheus /metrics 非阻塞拉取。
 type Metrics struct {
+	// cfg 为归一化后的指标采样与数据源配置。
 	cfg MetricsConfig
 
-	mu       sync.RWMutex
+	// mu 保护内存指标快照的并发读写。
+	mu sync.RWMutex
+	// snapshot 为最近一次后台采样汇总的指标快照。
 	snapshot MetricsSnapshot
 
+	// reg 为 OTel ObservableGauge 回调注册句柄（关闭时注销）。
 	reg metric.Registration
 
-	relayPublishedCounter      metric.Int64Counter
-	relayRetryCounter          metric.Int64Counter
-	relayDeadCounter           metric.Int64Counter
-	relayFenceLostCounter      metric.Int64Counter
-	consumerProcessedCounter   metric.Int64Counter
-	consumerDuplicateCounter   metric.Int64Counter
+	// relayPublishedCounter 记录 Outbox 成功投递到 Broker 的累计消息数。
+	relayPublishedCounter metric.Int64Counter
+	// relayRetryCounter 记录 Outbox 投递进入退避重试的累计次数。
+	relayRetryCounter metric.Int64Counter
+	// relayDeadCounter 记录 Outbox 耗尽预算进入 DEAD 状态的累计次数。
+	relayDeadCounter metric.Int64Counter
+	// relayFenceLostCounter 记录 Outbox 中继租约失效被 CAS 拒绝的累计次数。
+	relayFenceLostCounter metric.Int64Counter
+	// consumerProcessedCounter 记录消费端业务提交成功的累计事件数。
+	consumerProcessedCounter metric.Int64Counter
+	// consumerDuplicateCounter 记录消费端命中已提交终态并去重复用的累计次数。
+	consumerDuplicateCounter metric.Int64Counter
+	// consumerQuarantinedCounter 记录消费端落入隔离表的累计消息数。
 	consumerQuarantinedCounter metric.Int64Counter
-	consumerFailureCounter     metric.Int64Counter
-	consumerPanicCounter       metric.Int64Counter
-	quarantineResolvedCounter  metric.Int64Counter
-	quarantineRedriveFailed    metric.Int64Counter
+	// consumerFailureCounter 记录消费管线发生可重试或未预期失败的累计次数。
+	consumerFailureCounter metric.Int64Counter
+	// consumerPanicCounter 记录消费回调触发 panic 被捕获的累计次数。
+	consumerPanicCounter metric.Int64Counter
+	// quarantineResolvedCounter 记录隔离消息重放或人工解决完成的累计次数。
+	quarantineResolvedCounter metric.Int64Counter
+	// quarantineRedriveFailed 记录隔离消息重放执行失败的累计次数。
+	quarantineRedriveFailed metric.Int64Counter
 }
 
-// NewMetrics 在给定 OTel Meter（为空时取全局 MeterProvider）上注册 M1 核心指标。
+// NewMetrics 在给定 OTel Meter（为空时取全局 MeterProvider）上注册事件总线核心指标。
 // 构造不访问数据库或 NATS；采样在 CollectOnce 或 Run 托管循环中执行。
 func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 	cfg = cfg.withDefaults()
@@ -102,7 +117,7 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 	}
 	inboxUnknownGauge, err := meter.Int64ObservableGauge(
 		"inbox_unknown_count",
-		metric.WithDescription("Number of sys_inbox records in UNKNOWN status awaiting recovery"),
+		metric.WithDescription("Number of sys_inbox records in UNKNOWN or UNCERTAIN status awaiting recovery"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("adapter: register inbox_unknown_count: %w", err)
@@ -114,13 +129,6 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 	if err != nil {
 		return nil, fmt.Errorf("adapter: register quarantine_open_count: %w", err)
 	}
-	sagaManualGauge, err := meter.Int64ObservableGauge(
-		"saga_manual_required_count",
-		metric.WithDescription("Number of sys_saga_instance records in MANUAL_REQUIRED status awaiting intervention"),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("adapter: register saga_manual_required_count: %w", err)
-	}
 
 	reg, err := meter.RegisterCallback(
 		func(_ context.Context, o metric.Observer) error {
@@ -129,7 +137,6 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 			o.ObserveInt64(outboxDeadGauge, snap.OutboxDead)
 			o.ObserveInt64(inboxUnknownGauge, snap.InboxUnknown)
 			o.ObserveInt64(quarantineOpenGauge, snap.Quarantine)
-			o.ObserveInt64(sagaManualGauge, snap.SagaManualRequired)
 			for name, st := range snap.Consumers {
 				attrs := metric.WithAttributes(
 					attribute.String("consumer", name),
@@ -151,7 +158,6 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 		consumerHeadroomGauge,
 		inboxUnknownGauge,
 		quarantineOpenGauge,
-		sagaManualGauge,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("adapter: register observable gauge callback: %w", err)

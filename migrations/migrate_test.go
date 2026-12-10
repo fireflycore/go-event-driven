@@ -14,8 +14,8 @@ func TestEmbeddedMigrationsMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrations() failed: %v", err)
 	}
-	if len(list) == 0 {
-		t.Fatal("expected at least one embedded migration")
+	if len(list) != 1 {
+		t.Fatalf("expected single pure-event baseline migration, got %d", len(list))
 	}
 	if list[0].Version != 1 {
 		t.Fatalf("expected first migration version=1, got %d", list[0].Version)
@@ -23,25 +23,22 @@ func TestEmbeddedMigrationsMetadata(t *testing.T) {
 	if len(list[0].Checksum) != 64 {
 		t.Fatalf("expected sha256 hex checksum, got %q", list[0].Checksum)
 	}
-	for _, table := range []string{"sys_outbox", "sys_inbox", "sys_event_quarantine", "sys_event_quarantine_command"} {
+	for _, table := range []string{
+		"sys_outbox",
+		"sys_inbox",
+		"sys_event_execution_attempt",
+		"sys_event_receipt_outbox",
+		"sys_event_receipt_received",
+		"sys_event_quarantine",
+		"sys_event_quarantine_command",
+	} {
 		if !strings.Contains(list[0].SQL, "CREATE TABLE "+table) {
-			t.Fatalf("expected migration 0001 to create table %s", table)
+			t.Fatalf("expected baseline migration to create table %s", table)
 		}
 	}
-	if len(list) < 3 || list[2].Version != 3 {
-		t.Fatalf("expected migration 0003 for saga tables, got %+v", list)
-	}
-	for _, table := range []string{"sys_saga_instance", "sys_saga_step", "sys_saga_participant_step"} {
-		if !strings.Contains(list[2].SQL, "CREATE TABLE "+table) {
-			t.Fatalf("expected migration 0003 to create table %s", table)
-		}
-	}
-	if len(list) < 4 || list[3].Version != 4 {
-		t.Fatalf("expected migration 0004 for saga transport decoupling, got %+v", list)
-	}
-	for _, token := range []string{"ADD COLUMN transport", "ADD COLUMN rpc_binding", "ADD COLUMN dispatch_token"} {
-		if !strings.Contains(list[3].SQL, token) {
-			t.Fatalf("expected migration 0004 to contain %q", token)
+	for _, forbidden := range []string{"sys_saga_instance", "sys_saga_step", "sys_saga_participant_step"} {
+		if strings.Contains(list[0].SQL, forbidden) {
+			t.Fatalf("pure event baseline must not contain saga table %s", forbidden)
 		}
 	}
 

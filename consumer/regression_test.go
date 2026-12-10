@@ -57,9 +57,8 @@ func regressionBinding(handler inbox.TransactionalHandler) []consumer.RouteBindi
 				EventType:     "lhdht.user.disabled.v1",
 				HandlerMode:   event.HandlerModeTransactional,
 			},
-			AllowedEnv:          "it_m1",
-			AllowedSourceAppIDs: []string{"firefly_it"},
-			Handler:             handler,
+			AllowedEnv: "it_m1",
+			Handler:    handler,
 		},
 	}
 }

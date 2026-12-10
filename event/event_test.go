@@ -92,9 +92,14 @@ func TestPlainPayloadAndJSONWireContract(t *testing.T) {
 					t.Fatalf("caller-owned payload codec failed: restored=%+v err=%v", restored, err)
 				}
 			}
+			// SNAPSHOT 描述符绑定核验仍严格拒绝 0 版本，APPEND_FACT 则允许 0 版本。
+			desc, err := reg.LookupByEventType("sample.user.disabled.v1")
+			if err != nil {
+				t.Fatal(err)
+			}
 			decoded.AggregateVersion = 0
-			if _, err := event.MarshalEnvelope(decoded); !errors.Is(err, event.ErrInvalidAggregateVersion) {
-				t.Fatalf("zero ordered version must fail on envelope encoding too: %v", err)
+			if err := event.ValidateEnvelopeBinding(decoded, desc, prepared.Subject); !errors.Is(err, event.ErrInvalidAggregateVersion) {
+				t.Fatalf("zero ordered version must fail on SNAPSHOT binding validation: %v", err)
 			}
 		})
 	}
@@ -325,7 +330,17 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 		t.Fatalf("expected SNAPSHOT subscription accepted, got %v", err)
 	}
 
-	// 2. DELTA 在 M1 明确拒绝（即便调用方自称有恢复器）。
+	// 2. DELTA 缺少缺口恢复能力时拒绝；声明后允许。
+	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
+		ConsumerScope: "authz.role_delta",
+		EventType:     "lhdht.role.grant_changed.v1",
+		HandlerMode:   event.HandlerModeTransactional,
+		Capabilities: event.SubscriptionCapabilities{
+			MaxDeliver: -1,
+		},
+	}); !errors.Is(err, event.ErrMissingCapability) {
+		t.Fatalf("expected ErrMissingCapability for DELTA without gap recovery, got %v", err)
+	}
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
 		ConsumerScope: "authz.role_delta",
 		EventType:     "lhdht.role.grant_changed.v1",
@@ -334,8 +349,8 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 			HasDeltaGapRecovery: true,
 			MaxDeliver:          -1,
 		},
-	}); !errors.Is(err, event.ErrUnsupportedSemantics) {
-		t.Fatalf("expected ErrUnsupportedSemantics for DELTA in M1, got %v", err)
+	}); err != nil {
+		t.Fatalf("expected DELTA with gap recovery accepted, got %v", err)
 	}
 
 	// 3. INVALIDATION 缺少水位快照端口时必须拒绝；补齐后允许。
@@ -593,68 +608,87 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	}
 }
 
-func TestSagaCommandAndReplySemanticsGates(t *testing.T) {
+func TestAppendFactAndStructuredResultContracts(t *testing.T) {
 	reg := event.NewRegistry()
-	cmdDesc := event.EventDescriptor{
-		EventType:     "demo.saga.step_cmd.v1",
+	appendDesc := event.EventDescriptor{
+		EventType:     "demo.order.audit_logged.v1",
 		MajorVersion:  1,
-		Domain:        "saga",
-		EventName:     "step_cmd",
-		Semantics:     event.SemanticsCommand,
-		ScopePolicy:   event.ScopePolicyTenantOnly,
-		AggregateType: "saga_step",
+		Domain:        "order",
+		EventName:     "audit_logged",
+		Semantics:     event.SemanticsAppendFact,
+		ScopePolicy:   event.ScopePolicyAny,
+		AggregateType: "order",
 	}
-	replyDesc := event.EventDescriptor{
-		EventType:     "demo.saga.step_reply.v1",
+	deltaDesc := event.EventDescriptor{
+		EventType:     "demo.order.balance_changed.v1",
 		MajorVersion:  1,
-		Domain:        "saga",
-		EventName:     "step_reply",
-		Semantics:     event.SemanticsReply,
+		Domain:        "order",
+		EventName:     "balance_changed",
+		Semantics:     event.SemanticsDelta,
 		ScopePolicy:   event.ScopePolicyTenantOnly,
-		AggregateType: "saga_step",
+		AggregateType: "order",
 	}
-	if err := reg.Register(cmdDesc); err != nil {
-		t.Fatalf("register command descriptor: %v", err)
+	if err := reg.Register(appendDesc); err != nil {
+		t.Fatalf("register append_fact descriptor: %v", err)
 	}
-	if err := reg.Register(replyDesc); err != nil {
-		t.Fatalf("register reply descriptor: %v", err)
+	if err := reg.Register(deltaDesc); err != nil {
+		t.Fatalf("register delta descriptor: %v", err)
 	}
 
-	// COMMAND 缺少 HasSagaArbitration 必须拒绝。
+	// APPEND_FACT 允许订阅且不要求 SNAPSHOT 跳旧或强版本 > 0。
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
-		ConsumerScope: "demo.participant",
-		EventType:     cmdDesc.EventType,
+		ConsumerScope: "demo.audit_writer",
+		EventType:     appendDesc.EventType,
 		HandlerMode:   event.HandlerModeTransactional,
 		Capabilities:  event.SubscriptionCapabilities{MaxDeliver: -1},
-	}); !errors.Is(err, event.ErrMissingCapability) {
-		t.Fatalf("expected ErrMissingCapability for COMMAND without HasSagaArbitration, got %v", err)
+	}); err != nil {
+		t.Fatalf("expected APPEND_FACT accepted, got %v", err)
 	}
 
-	// REPLY 缺少 HasSagaOrchestrator 必须拒绝。
+	// DELTA 具备 HasDeltaGapRecovery 后放行。
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
-		ConsumerScope: "demo.orchestrator",
-		EventType:     replyDesc.EventType,
+		ConsumerScope: "demo.balance_projector",
+		EventType:     deltaDesc.EventType,
 		HandlerMode:   event.HandlerModeTransactional,
-		Capabilities:  event.SubscriptionCapabilities{MaxDeliver: -1},
-	}); !errors.Is(err, event.ErrMissingCapability) {
-		t.Fatalf("expected ErrMissingCapability for REPLY without HasSagaOrchestrator, got %v", err)
+		Capabilities: event.SubscriptionCapabilities{
+			HasDeltaGapRecovery: true,
+			MaxDeliver:          -1,
+		},
+	}); err != nil {
+		t.Fatalf("expected DELTA with HasDeltaGapRecovery accepted, got %v", err)
 	}
 
-	// 具备对应能力后放行。
-	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
-		ConsumerScope: "demo.participant",
-		EventType:     cmdDesc.EventType,
-		HandlerMode:   event.HandlerModeTransactional,
-		Capabilities:  event.SubscriptionCapabilities{HasSagaArbitration: true, MaxDeliver: -1},
-	}); err != nil {
-		t.Fatalf("expected COMMAND with HasSagaArbitration accepted, got %v", err)
+	builder, err := event.NewBuilder(event.ProducerIdentity{
+		Env:          "dev",
+		ServiceAppID: "order_svc",
+		InstanceID:   "order-1",
+		HomeRegion:   "cn-east-1",
+	}, reg)
+	if err != nil {
+		t.Fatalf("new builder: %v", err)
 	}
-	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
-		ConsumerScope: "demo.orchestrator",
-		EventType:     replyDesc.EventType,
-		HandlerMode:   event.HandlerModeTransactional,
-		Capabilities:  event.SubscriptionCapabilities{HasSagaOrchestrator: true, MaxDeliver: -1},
-	}); err != nil {
-		t.Fatalf("expected REPLY with HasSagaOrchestrator accepted, got %v", err)
+	prepared, err := builder.Build(appendDesc.EventType, []byte(`{"op":"create"}`), event.BuildInput{
+		Scope: event.GlobalScope(),
+		Aggregate: event.AggregateRef{
+			Type:    "order",
+			ID:      "ord-1",
+			Version: 0,
+		},
+	})
+	if err != nil {
+		t.Fatalf("build append_fact event: %v", err)
+	}
+	if prepared.Envelope.SourceInstanceID != "order-1" || prepared.Envelope.SourceRegion != "cn-east-1" || prepared.Envelope.PayloadVersion != "v1" {
+		t.Fatalf("unexpected source metadata: %+v", prepared.Envelope)
+	}
+
+	rej := event.NewRejection("QUOTA_EXCEEDED", "daily quota exceeded", "quota:ord-1")
+	got, ok := event.AsRejection(rej)
+	if !ok || got.Code != "QUOTA_EXCEEDED" || got.ResultRef != "quota:ord-1" {
+		t.Fatalf("unexpected rejection extraction: %+v ok=%v", got, ok)
+	}
+	accepted := event.TaskAcceptedResult("background job queued", "job:42")
+	if accepted.Outcome != event.OutcomeSucceeded || accepted.ResultCode != "TASK_ACCEPTED" || accepted.ResultRef != "job:42" {
+		t.Fatalf("unexpected task accepted result: %+v", accepted)
 	}
 }

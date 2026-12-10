@@ -321,9 +321,8 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 					EventType:     eventType,
 					HandlerMode:   event.HandlerModeTransactional,
 				},
-				AllowedEnv:          cfg.Env,
-				AllowedSourceAppIDs: []string{cfg.ProviderAppID},
-				Handler:             tracedHandler,
+				AllowedEnv: cfg.Env,
+				Handler:    tracedHandler,
 			},
 		},
 		consumer.WithQuarantine(qStore, consumer.DefaultQuarantineConfig(consumerScope)),
@@ -462,7 +461,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		t.Fatalf("stored outbox envelope_bytes leaked UserContext.Session")
 	}
 
-	// 核验投影表与 Inbox DONE 已落盘。
+	// 核验投影表与 Inbox SUCCEEDED 已落盘。
 	var projStatus string
 	var projVer int64
 	if err := sqlDB.QueryRowContext(ctx, `SELECT status, version FROM it_microbridge_user_projection WHERE aggregate_key = $1`, aggKey).Scan(&projStatus, &projVer); err != nil {

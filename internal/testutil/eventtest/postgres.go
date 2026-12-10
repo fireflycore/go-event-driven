@@ -8,17 +8,17 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/fireflycore/go-event-driven/internal/testutil/testconfig"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// PostgresConfig contains only explicitly supplied remote connection settings.
+// PostgresConfig contains only explicitly supplied connection settings.
 type PostgresConfig struct {
 	Host       string
 	Port       uint16
@@ -30,78 +30,66 @@ type PostgresConfig struct {
 	ClientKey  string
 }
 
+type postgresSettings struct {
+	Address           string `json:"address"`
+	Database          string `json:"database"`
+	SecondaryDatabase string `json:"secondary_database"`
+	Username          string `json:"username"`
+	Password          string `json:"password"`
+	TLS               *struct {
+		CACert        string `json:"ca_cert"`
+		ClientCert    string `json:"client_cert"`
+		ClientCertKey string `json:"client_cert_key"`
+	} `json:"tls"`
+}
+
 func LoadPostgres(t *testing.T) PostgresConfig {
 	t.Helper()
-	return loadPostgres(t, "FIREFLY_IT_PG_DSN", "FIREFLY_IT_PG_DB")
+	return loadPostgres(t, false)
 }
 
 func LoadPostgresPair(t *testing.T) (PostgresConfig, PostgresConfig) {
 	t.Helper()
-	if os.Getenv("FIREFLY_IT_PG_DSN") != "" || os.Getenv("FIREFLY_IT_PG_SECONDARY_DSN") != "" {
-		_ = required(t, "FIREFLY_IT_PG_DSN")
-		_ = required(t, "FIREFLY_IT_PG_SECONDARY_DSN")
-	}
-	primary := LoadPostgres(t)
-	secondary := loadPostgres(t, "FIREFLY_IT_PG_SECONDARY_DSN", "FIREFLY_IT_PG_SECONDARY_DB")
-	if primary.Host == secondary.Host && primary.Port == secondary.Port && primary.Database == secondary.Database {
-		t.Fatal("primary and secondary databases must be distinct")
+	primary, secondary := loadPostgres(t, false), loadPostgres(t, true)
+	if primary.Database == secondary.Database {
+		t.Fatal("PostgreSQL test databases must be distinct")
 	}
 	return primary, secondary
 }
 
-func loadPostgres(t *testing.T, dsnKey, databaseKey string) PostgresConfig {
+func loadPostgres(t *testing.T, secondary bool) PostgresConfig {
 	t.Helper()
-	var cfg PostgresConfig
-	if raw := strings.TrimSpace(os.Getenv(dsnKey)); raw != "" {
-		parsed, err := pgx.ParseConfig(raw)
-		if err != nil {
-			t.Fatalf("%s is invalid", dsnKey)
-		}
-		cfg.Host = parsed.Host
-		cfg.Port = parsed.Port
-		cfg.Database = parsed.Database
-		cfg.User = parsed.User
-		cfg.Password = parsed.Password
-	} else {
-		host := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_HOST"))
-		port := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_PORT"))
-		if address := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_ADDR")); address != "" {
-			parsedHost, parsedPort, err := splitAddress(address)
-			if err != nil {
-				t.Fatal("FIREFLY_IT_PG_ADDR is invalid")
-			}
-			if host == "" {
-				host = parsedHost
-			}
-			if port == "" {
-				port = parsedPort
-			}
-		}
-		if host == "" {
-			t.Fatal("FIREFLY_IT_PG_ADDR or FIREFLY_IT_PG_HOST is required")
-		}
-		if port == "" {
-			port = "5432"
-		}
-		parsedPort, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || parsedPort == 0 {
-			t.Fatal("FIREFLY_IT_PG_PORT is invalid")
-		}
-		cfg.Host = host
-		cfg.Port = uint16(parsedPort)
-		cfg.Database = required(t, databaseKey)
-		cfg.User = required(t, "FIREFLY_IT_PG_USER")
-		cfg.Password = os.Getenv("FIREFLY_IT_PG_PASSWORD")
+	settings, directory := loadSettings(t)
+	cfg := settings.Postgres
+	if cfg == nil {
+		t.Skip("PostgreSQL test requires postgres settings; see test.md")
 	}
-	if cfg.Host == "" || cfg.Database == "" || cfg.User == "" || cfg.Password == "" {
-		t.Fatal("remote PostgreSQL host, database, user and password are required")
+	address := required(t, "postgres.address", cfg.Address)
+	host, port, err := splitAddress(address)
+	if err != nil {
+		t.Fatal("invalid postgres.address")
 	}
-	requireRemote(t, cfg.Host)
-	directory := strings.TrimSpace(os.Getenv("FIREFLY_IT_PG_CERT_DIR"))
-	cfg.CACert = certFile(t, "FIREFLY_IT_PG_CA_CERT", directory, "ca.pem")
-	cfg.ClientCert = certFile(t, "FIREFLY_IT_PG_CLIENT_CERT", directory, "client.pem")
-	cfg.ClientKey = certFile(t, "FIREFLY_IT_PG_CLIENT_KEY", directory, "client-key.pem")
-	return cfg
+	parsedPort, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || parsedPort == 0 {
+		t.Fatal("invalid PostgreSQL port")
+	}
+	database := required(t, "postgres.database", cfg.Database)
+	if secondary {
+		database = required(t, "postgres.secondary_database", cfg.SecondaryDatabase)
+	}
+	result := PostgresConfig{
+		Host:     host,
+		Port:     uint16(parsedPort),
+		Database: database,
+		User:     required(t, "postgres.username", cfg.Username),
+		Password: required(t, "postgres.password", cfg.Password),
+	}
+	if cfg.TLS != nil {
+		result.CACert = testconfig.File(t, directory, "postgres.tls.ca_cert", cfg.TLS.CACert)
+		result.ClientCert = testconfig.File(t, directory, "postgres.tls.client_cert", cfg.TLS.ClientCert)
+		result.ClientKey = testconfig.File(t, directory, "postgres.tls.client_cert_key", cfg.TLS.ClientCertKey)
+	}
+	return result
 }
 
 func splitAddress(address string) (string, string, error) {
@@ -124,10 +112,13 @@ func (c PostgresConfig) connectionConfig(searchPath string) (*pgx.ConnConfig, er
 		User:   url.UserPassword(c.User, c.Password),
 	}
 	values := target.Query()
-	values.Set("sslmode", "verify-full")
-	values.Set("sslrootcert", c.CACert)
-	values.Set("sslcert", c.ClientCert)
-	values.Set("sslkey", c.ClientKey)
+	values.Set("sslmode", "disable")
+	if c.CACert != "" {
+		values.Set("sslmode", "verify-full")
+		values.Set("sslrootcert", c.CACert)
+		values.Set("sslcert", c.ClientCert)
+		values.Set("sslkey", c.ClientKey)
+	}
 	values.Set("connect_timeout", "10")
 	values.Set("TimeZone", "UTC")
 	target.RawQuery = values.Encode()
@@ -156,7 +147,7 @@ func OpenPostgres(t *testing.T, config PostgresConfig, searchPath string) *sql.D
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err = db.PingContext(ctx); err != nil {
-		t.Fatalf("connect remote PostgreSQL: %v", err)
+		t.Fatalf("connect test PostgreSQL: %v", err)
 	}
 	return db
 }

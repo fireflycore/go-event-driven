@@ -26,11 +26,15 @@ func CountByStatus(ctx context.Context, db *sql.DB) (map[Status]int64, error) {
 	defer rows.Close()
 
 	counts := map[Status]int64{
-		StatusProcessing:   0,
-		StatusDone:         0,
-		StatusUnknown:      0,
-		StatusRetryPending: 0,
-		StatusFailed:       0,
+		StatusProcessing:      0,
+		StatusSucceeded:       0,
+		StatusRejected:        0,
+		StatusUnknown:         0,
+		StatusUncertain:       0,
+		StatusRetryPending:    0,
+		StatusRetryableFailed: 0,
+		StatusQuarantined:     0,
+		StatusFailed:          0,
 	}
 	for rows.Next() {
 		var status string

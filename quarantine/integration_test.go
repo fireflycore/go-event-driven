@@ -157,8 +157,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 						MaxDeliver: -1,
 					},
 				},
-				AllowedEnv:          "it_m1",
-				AllowedSourceAppIDs: []string{"firefly_it"},
+				AllowedEnv: "it_m1",
 				Handler: func(txCtx context.Context, env *event.Envelope) error {
 					if failMode.Load() == 1 {
 						return errors.New("simulated business downstream bug")
@@ -470,7 +469,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		}
 
 		// 第二次审批重驱（先修复业务 failMode=0）：模拟 Worker A 抢占并成功执行 ReplayQuarantined（业务与 Inbox 已提交），
-		// 但在 MarkRedriveSucceeded 前崩溃！租约过期后 Worker B 接管重跑：原 event_id 命中 Inbox DONE 去重，业务仅执行 1 次！
+		// 但在 MarkRedriveSucceeded 前崩溃！租约过期后 Worker B 接管重跑：原 event_id 命中 Inbox SUCCEEDED 去重，业务仅执行 1 次！
 		failMode.Store(0)
 		applyExecCount.Store(0)
 		cmd2, err := qStore.RequestRedrive(ctx, quarantine.RedriveRequest{
@@ -484,7 +483,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			t.Fatalf("RequestRedrive #2 failed: %v", err)
 		}
 
-		// Worker A 抢占（claim_token = 2）并成功重放业务 + Inbox DONE，然后模拟崩溃（不调用 MarkRedriveSucceeded）。
+		// Worker A 抢占（claim_token = 2）并成功重放业务 + Inbox SUCCEEDED，然后模拟崩溃（不调用 MarkRedriveSucceeded）。
 		batchA, err := qStore.ClaimRetryingBatch(ctx, 5, 10*time.Second)
 		if err != nil || len(batchA) != 1 || batchA[0].ClaimToken != 2 {
 			t.Fatalf("worker A claim unexpected: batch=%+v err=%v", batchA, err)
@@ -557,9 +556,8 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 					EventType:     "it.user.placeholder.v1",
 					HandlerMode:   event.HandlerModeTransactional,
 				},
-				AllowedEnv:          "it_m1",
-				AllowedSourceAppIDs: []string{"firefly_it"},
-				Handler:             func(context.Context, *event.Envelope) error { return nil },
+				AllowedEnv: "it_m1",
+				Handler:    func(context.Context, *event.Envelope) error { return nil },
 			},
 		}, consumer.WithQuarantine(qStore, consumer.DefaultQuarantineConfig("authz.consumer")))
 		if err != nil {

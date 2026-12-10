@@ -5,7 +5,6 @@ package adapter_test
 import (
 	"context"
 	"errors"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,10 +24,7 @@ import (
 func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 	pg := eventtest.LoadPostgres(t)
 	nats := eventtest.LoadNATS(t, "publisher", "consumer")
-	directory := os.Getenv("FIREFLY_IT_NATS_CERT_DIR")
-	if directory == "" {
-		t.Fatal("FIREFLY_IT_NATS_CERT_DIR is required for application configuration")
-	}
+	directory := nats.CertDir
 	db, sqlDB, _ := openBridgeTestSchema(t, pg)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -76,9 +72,9 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 			return nil
 		}
 	}
-	catalog, err := adapter.NewCatalog(
-		adapter.Publish(updated),
-		adapter.Publish(disabled),
+	catalog, err := adapter.RegisterEvents(
+		adapter.DeclarePublish(updated),
+		adapter.DeclarePublish(disabled),
 		adapter.Subscribe("projections", "application.user_projection", updated, handler(updated.EventType, &updatedCalls)),
 		adapter.Subscribe("projections", "application.user_projection", disabled, handler(disabled.EventType, &disabledCalls)),
 	)
@@ -96,10 +92,6 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 			"projections": {
 				Stream:   nats.Stream,
 				Consumer: nats.Consumer,
-				Sources: map[string][]string{
-					updated.EventType:  {nats.ProviderAppID},
-					disabled.EventType: {nats.ProviderAppID},
-				},
 			},
 		},
 	}, &app.Config{
@@ -159,7 +151,7 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 		t.Fatalf("wrong dispatch counts: updated=%d disabled=%d", updatedCalls.Load(), disabledCalls.Load())
 	}
 	var committed int64
-	if err := db.Table("sys_inbox").Where("consumer_scope=? AND status=?", "application.user_projection", "DONE").Count(&committed).Error; err != nil || committed != 2 {
+	if err := db.Table("sys_inbox").Where("consumer_scope=? AND status=?", "application.user_projection", inbox.StatusSucceeded).Count(&committed).Error; err != nil || committed != 2 {
 		t.Fatal("projection and inbox did not commit together", err)
 	}
 	if !application.Ready() || len(application.Status().Metrics.Consumers) != 1 {

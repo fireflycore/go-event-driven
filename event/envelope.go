@@ -17,31 +17,61 @@ const SpecVersionV1 = "1.0"
 // JSON 编码将 Payload 保存为 Base64 字符串；版本编码为十进制字符串，避免跨语言浮点精度损失。
 // 领域载荷的格式由事件类型及其版本约定，本库不导入业务协议或生成代码。
 type Envelope struct {
-	EventID          string            `json:"event_id"`
-	EventType        string            `json:"event_type"`
-	SpecVersion      string            `json:"spec_version"`
-	SourceAppID      string            `json:"source_app_id"`
-	InvokeAppID      string            `json:"invoke_app_id,omitempty"`
-	TenantID         string            `json:"tenant_id,omitempty"`
-	AggregateType    string            `json:"aggregate_type"`
-	AggregateID      string            `json:"aggregate_id"`
-	AggregateVersion uint64            `json:"aggregate_version,string"`
-	BaseVersion      uint64            `json:"base_version,string"`
-	OccurredAtMs     int64             `json:"occurred_at_ms"`
-	TraceID          string            `json:"trace_id,omitempty"`
-	SpanID           string            `json:"span_id,omitempty"`
-	ActorUserID      string            `json:"actor_user_id,omitempty"`
-	CorrelationID    string            `json:"correlation_id,omitempty"`
-	CausationID      string            `json:"causation_id,omitempty"`
-	Payload          []byte            `json:"payload"`
-	Extensions       map[string]string `json:"extensions,omitempty"`
+	// EventID 为全局唯一且不可变的事件标识（UUIDv7）。
+	EventID string `json:"event_id"`
+	// EventType 为已注册的逻辑事件类型名。
+	EventType string `json:"event_type"`
+	// PayloadVersion 为领域载荷结构版本号（如 v1）。
+	PayloadVersion string `json:"payload_version,omitempty"`
+	// SpecVersion 为事件信封协议版本号（当前固定为 1.0）。
+	SpecVersion string `json:"spec_version"`
+	// SourceAppID 为发布事件的稳定服务标识。
+	SourceAppID string `json:"source_app_id"`
+	// SourceInstanceID 为发布事件的来源实例标识。
+	SourceInstanceID string `json:"source_instance_id,omitempty"`
+	// SourceRegion 为发布事件的来源地区标识。
+	SourceRegion string `json:"source_region,omitempty"`
+	// InvokeAppID 为触发本次事件的上游调用方应用标识（归因用途）。
+	InvokeAppID string `json:"invoke_app_id,omitempty"`
+	// TenantID 为租户作用域标识（全局事件为空）。
+	TenantID string `json:"tenant_id,omitempty"`
+	// AggregateType 为归属业务聚合根类型名。
+	AggregateType string `json:"aggregate_type"`
+	// AggregateID 为归属业务聚合根标识。
+	AggregateID string `json:"aggregate_id"`
+	// AggregateVersion 为聚合版本号（追加事实允许为 0）。
+	AggregateVersion uint64 `json:"aggregate_version,string"`
+	// BaseVersion 为增量事件的基线版本号。
+	BaseVersion uint64 `json:"base_version,string"`
+	// OccurredAtMs 为业务事实发生的 UTC 毫秒时间戳。
+	OccurredAtMs int64 `json:"occurred_at_ms"`
+	// TraceID 为 W3C TraceContext 链路追踪标识。
+	TraceID string `json:"trace_id,omitempty"`
+	// SpanID 为发布侧当前 Span 标识。
+	SpanID string `json:"span_id,omitempty"`
+	// ActorUserID 为发起操作的用户归因标识（不含令牌）。
+	ActorUserID string `json:"actor_user_id,omitempty"`
+	// CorrelationID 为跨服务串联请求的业务关联标识。
+	CorrelationID string `json:"correlation_id,omitempty"`
+	// CausationID 为触发本事件的直接前置事件或命令标识。
+	CausationID string `json:"causation_id,omitempty"`
+	// Payload 为调用方序列化后的不可变业务载荷字节。
+	Payload []byte `json:"payload"`
+	// Extensions 为受白名单与敏感头拦截约束的扩展元数据。
+	Extensions map[string]string `json:"extensions,omitempty"`
 }
 
 // ProducerIdentity 表示部署绑定的生产者服务身份。
 // SourceAppID 来自服务部署绑定（ServiceAppId），不得与在线调用方 InvokeAppID 或 ActorUserID 混用。
 type ProducerIdentity struct {
-	Env          string
+	// Env 为运行环境槽位标识（如 dev、prod）。
+	Env string
+	// ServiceAppID 为发布方的稳定服务名标识。
 	ServiceAppID string
+	// InstanceID 为发布方当前运行实例标识。
+	InstanceID string
+	// HomeRegion 为发布方所属权威地区标识。
+	HomeRegion string
 }
 
 // Validate 校验生产者部署身份是否满足 Subject 槽位约束。
@@ -57,21 +87,31 @@ func (p ProducerIdentity) Validate() error {
 
 // AggregateRef 表示事件归属的业务聚合完整身份与单调版本号。
 type AggregateRef struct {
-	Type        string
-	ID          string
-	Version     uint64
+	// Type 为聚合根类型名。
+	Type string
+	// ID 为聚合根业务主键。
+	ID string
+	// Version 为聚合当前单调版本号（追加事实允许为 0）。
+	Version uint64
+	// BaseVersion 为增量事件对应的前序基线版本号。
 	BaseVersion uint64
 }
 
 // Attribution 表示可选的归因与链路追踪上下文。
 // 仅承载可信归因与 W3C Trace 标识，严禁携带在线 Token 或短期签名。
 type Attribution struct {
-	InvokeAppID   string
-	ActorUserID   string
-	TraceID       string
-	SpanID        string
+	// InvokeAppID 为上游调用方应用标识。
+	InvokeAppID string
+	// ActorUserID 为操作人用户标识。
+	ActorUserID string
+	// TraceID 为 W3C Trace 标识。
+	TraceID string
+	// SpanID 为当前 Span 标识。
+	SpanID string
+	// CorrelationID 为跨服务业务关联标识。
 	CorrelationID string
-	CausationID   string
+	// CausationID 为直接因果事件标识。
+	CausationID string
 }
 
 // BuildInput 为构建不可变 EventEnvelope 与确定 Subject 所需的输入。
@@ -94,18 +134,27 @@ type BuildInput struct {
 // 公共字段可读，但落盘前会核验它们与 EnvelopeBytes 一致，避免修改索引后投递另一份事件。
 // 供 Outbox 在业务事务内直接持久化 EnvelopeBytes 与 Subject，后续 Relay 重试不再重建事件身份。
 type PreparedEvent struct {
-	EventID          string
-	Subject          string
-	EventType        string
-	AggregateType    string
-	AggregateID      string
+	// EventID 为冻结后的全局唯一事件标识。
+	EventID string
+	// Subject 为计算确定的目标 NATS Subject。
+	Subject string
+	// EventType 为已注册逻辑事件类型名。
+	EventType string
+	// AggregateType 为聚合根类型名。
+	AggregateType string
+	// AggregateID 为聚合根标识。
+	AggregateID string
+	// AggregateVersion 为聚合版本号。
 	AggregateVersion uint64
-	Envelope         *Envelope
-	EnvelopeBytes    []byte
+	// Envelope 为冻结后的事件信封结构。
+	Envelope *Envelope
+	// EnvelopeBytes 为不可变的信封 JSON 序列化字节。
+	EnvelopeBytes []byte
 
-	// 构建时保存原始投递目标和字节摘要，拒绝写入前被修改的快照。
+	// builtSubject 保存构建期原始 Subject，防止写入前被篡改。
 	builtSubject string
-	builtDigest  [32]byte
+	// builtDigest 保存构建期 EnvelopeBytes 摘要，防止写入前被篡改。
+	builtDigest [32]byte
 }
 
 // BuilderOption 配置 Builder 的可选参数。
@@ -135,10 +184,14 @@ func WithClock(now func() time.Time) BuilderOption {
 
 // Builder 负责按部署绑定身份、EventDescriptor 与白名单规则构建不可变事件产物。
 type Builder struct {
-	identity  ProducerIdentity
-	registry  *Registry
+	// identity 为发布方部署绑定的稳定服务与地区身份。
+	identity ProducerIdentity
+	// registry 为已冻结的事件类型契约注册表。
+	registry *Registry
+	// extPolicy 为扩展字段白名单与敏感头拦截策略。
 	extPolicy *ExtensionPolicy
-	now       func() time.Time
+	// now 为统一 UTC 时钟函数。
+	now func() time.Time
 }
 
 // NewBuilder 创建事件构建器。
@@ -223,8 +276,11 @@ func (b *Builder) Build(eventType string, payload []byte, input BuildInput) (*Pr
 	env := &Envelope{
 		EventID:          eventID,
 		EventType:        desc.EventType,
+		PayloadVersion:   fmt.Sprintf("v%d", desc.MajorVersion),
 		SpecVersion:      SpecVersionV1,
 		SourceAppID:      b.identity.ServiceAppID,
+		SourceInstanceID: b.identity.InstanceID,
+		SourceRegion:     b.identity.HomeRegion,
 		InvokeAppID:      input.Attribution.InvokeAppID,
 		TenantID:         input.Scope.TenantID(),
 		AggregateType:    input.Aggregate.Type,

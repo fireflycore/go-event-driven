@@ -44,14 +44,28 @@ func applicationConsumerPrecheck(pull *natsjs.PullConsumer, registry *event.Regi
 			if err != nil {
 				return err
 			}
-			for _, source := range binding.AllowedSourceAppIDs {
-				if err := requireSubjectCoverage(filters, binding.AllowedEnv, source, descriptor); err != nil {
-					return err
-				}
+			if err := requireSubscriptionCoverage(filters, binding.AllowedEnv, descriptor); err != nil {
+				return err
 			}
 		}
 		return nil
 	}
+}
+
+// requireSubscriptionCoverage 核验已绑定来源范围内的事件覆盖，不要求部署订阅所有发布方。
+// 来源范围由预建 Broker 资源决定，业务注册入口没有事件级来源白名单。
+func requireSubscriptionCoverage(patterns []string, env string, descriptor event.EventDescriptor) error {
+	for _, pattern := range patterns {
+		source := "*"
+		slots := strings.Split(pattern, ".")
+		if len(slots) > 2 && slots[2] != ">" {
+			source = slots[2]
+		}
+		if err := requireSubjectCoverage([]string{pattern}, env, source, descriptor); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: broker subscription does not cover registered event %q in env %q", ErrInvalidConfig, descriptor.EventType, env)
 }
 
 func requireSubjectCoverage(patterns []string, env, source string, descriptor event.EventDescriptor) error {

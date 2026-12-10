@@ -224,13 +224,12 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 						MaxDeliver: -1,
 					},
 				},
-				AllowedEnv:          cfg.Env,
-				AllowedSourceAppIDs: []string{cfg.ProviderAppID},
+				AllowedEnv: cfg.Env,
 				Handler: func(txCtx context.Context, env *event.Envelope) error {
 					if env.AggregateID != targetAggID {
 						return nil
 					}
-					// 模拟 v12 首次消费失败：整个本地事务（含 sys_inbox DONE）回滚，NAK 延迟重投后成功。
+					// 模拟 v12 首次消费失败：整个本地事务（含 sys_inbox SUCCEEDED）回滚，NAK 延迟重投后成功。
 					if env.EventID == v12ID && failFirstV12.CompareAndSwap(true, false) {
 						return errors.New("simulated transient projection failure")
 					}
@@ -269,8 +268,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 						MaxDeliver: -1,
 					},
 				},
-				AllowedEnv:          cfg.Env,
-				AllowedSourceAppIDs: []string{cfg.ProviderAppID},
+				AllowedEnv: cfg.Env,
 				Handler: func(context.Context, *event.Envelope) error {
 					return nil
 				},
@@ -357,7 +355,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		t.Fatal("timed out waiting for v11 end-to-end delivery")
 	}
 
-	// 核验投影版本仍为 12 且状态未倒灌，且两笔 Outbox 为 SENT、两笔 Inbox 为 DONE。
+	// 核验投影版本仍为 12 且状态未倒灌，且两笔 Outbox 为 SENT、两笔 Inbox 为 SUCCEEDED。
 	var projStatus string
 	var projVer int64
 	if err := sqlDB.QueryRowContext(ctx,
@@ -369,7 +367,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		t.Fatalf("R04 anti-regression failed: got version=%d status=%q, want 12/disabled_v12", projVer, projStatus)
 	}
 
-	// 6. 验证 R10 事务 Inbox 重复投递幂等与非 DONE / 跨模式冲突保护。
+	// 6. 验证 R10 事务 Inbox 重复投递幂等与非 SUCCEEDED / 跨模式冲突保护。
 	proc, err := inbox.NewTransactionalProcessor(txMgr, "e2e.user_projection")
 	if err != nil {
 		t.Fatalf("NewTransactionalProcessor: %v", err)
@@ -395,7 +393,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		t.Fatalf("expected duplicate skipped without re-running handler: res=%+v rerun=%v err=%v", dupRes, handlerReRan, err)
 	}
 
-	// 预置一条 EFFECT + PROCESSING 记录，验证 TransactionalProcessor 绝不冒充 DONE 跳过（R10）。
+	// 预置一条 EFFECT + PROCESSING 记录，验证 TransactionalProcessor 绝不冒充 SUCCEEDED 跳过（R10）。
 	conflictID, _ := event.NewEventID()
 	if _, err := sqlDB.ExecContext(ctx, `
 		INSERT INTO sys_inbox (

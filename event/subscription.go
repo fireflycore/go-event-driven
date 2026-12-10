@@ -11,23 +11,22 @@ type SubscriptionCapabilities struct {
 	// HasWatermarkedSnapshotPort 表示 INVALIDATION 已绑定满足同版本域水位校验与本地版本 CAS 的权威快照端口。
 	HasWatermarkedSnapshotPort bool
 	// HasDeltaGapRecovery 表示 DELTA 具备持久化缺口缓冲/连续应用恢复器或带版本水位的快照修复。
-	// 注意：M1 阶段尚未启用 DELTA 消费路径，仍会在 ValidateSubscription 中被拒绝。
 	HasDeltaGapRecovery bool
 
-	// EffectHandler 必需的三项恢复能力（R09）：结果分类、恢复策略与恢复执行器。
+	// HasEffectResultClassifier 表示 EffectHandler 已装配外部副作用结果分类器。
 	HasEffectResultClassifier bool
-	HasEffectRecoveryPolicy   bool
+	// HasEffectRecoveryPolicy 表示 EffectHandler 已装配显式恢复策略。
+	HasEffectRecoveryPolicy bool
+	// HasEffectRecoveryExecutor 表示 EffectHandler 已装配持久化恢复执行器。
 	HasEffectRecoveryExecutor bool
 
-	// M2 Saga 事务消息必需能力：COMMAND 须绑定参与方持久化步骤仲裁；REPLY 须绑定编排器核验与持久化状态机。
-	HasSagaArbitration  bool
-	HasSagaOrchestrator bool
-
 	// MaxDeliver 表示 Consumer 投递次数配置：-1（或 0 视为默认 -1）表示由 SDK 持久预算隔离；
-	// 若配置有限正整数（> 0），必须同时满足 HasPersistentMaxDeliverAdvisory 与 HasOriginalMessageRecovery（R11）。
-	MaxDeliver                      int
+	// 若配置有限正整数（> 0），必须同时满足 HasPersistentMaxDeliverAdvisory 与 HasOriginalMessageRecovery。
+	MaxDeliver int
+	// HasPersistentMaxDeliverAdvisory 表示已装配持久化 MaxDeliver 告警监听。
 	HasPersistentMaxDeliverAdvisory bool
-	HasOriginalMessageRecovery      bool
+	// HasOriginalMessageRecovery 表示具备按原始消息引用找回载荷的恢复能力。
+	HasOriginalMessageRecovery bool
 }
 
 // SubscriptionDescriptor 描述一条逻辑订阅的稳定职责、事件类型、Handler 模式与能力声明。
@@ -61,25 +60,17 @@ func (r *Registry) ValidateSubscription(sub SubscriptionDescriptor) (EventDescri
 		return EventDescriptor{}, err
 	}
 
-	// M1 能力门控：DELTA 首批明确拒绝，避免缺口消息占满 MaxAckPending。
 	switch desc.Semantics {
-	case SemanticsSnapshot:
-		// M1 首批可用路径。
+	case SemanticsSnapshot, SemanticsAppendFact:
+		// 内部事件总线支持的默认消费语义，不强制对所有事件套用 SNAPSHOT 跳旧。
 	case SemanticsDelta:
-		return EventDescriptor{}, fmt.Errorf("%w: DELTA subscription for %q is disabled in M1", ErrUnsupportedSemantics, desc.EventType)
+		if !sub.Capabilities.HasDeltaGapRecovery {
+			return EventDescriptor{}, fmt.Errorf("%w: DELTA subscription for %q requires delta gap recovery capability",
+				ErrMissingCapability, desc.EventType)
+		}
 	case SemanticsInvalidation:
 		if !sub.Capabilities.HasWatermarkedSnapshotPort {
 			return EventDescriptor{}, fmt.Errorf("%w: INVALIDATION subscription for %q requires watermarked snapshot port with version CAS",
-				ErrMissingCapability, desc.EventType)
-		}
-	case SemanticsCommand:
-		if sub.HandlerMode != HandlerModeTransactional || !sub.Capabilities.HasSagaArbitration {
-			return EventDescriptor{}, fmt.Errorf("%w: COMMAND subscription for %q requires transactional handler with persistent saga step arbitration",
-				ErrMissingCapability, desc.EventType)
-		}
-	case SemanticsReply:
-		if sub.HandlerMode != HandlerModeTransactional || !sub.Capabilities.HasSagaOrchestrator {
-			return EventDescriptor{}, fmt.Errorf("%w: REPLY subscription for %q requires transactional handler with persistent saga orchestrator",
 				ErrMissingCapability, desc.EventType)
 		}
 	default:

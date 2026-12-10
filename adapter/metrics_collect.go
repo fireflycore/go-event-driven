@@ -45,7 +45,7 @@ func (m *Metrics) CollectOnce(ctx context.Context) (MetricsSnapshot, error) {
 		if err != nil {
 			errs = errors.Join(errs, fmt.Errorf("inbox metrics: %w", err))
 		} else {
-			next.InboxUnknown = counts[inbox.StatusUnknown]
+			next.InboxUnknown = counts[inbox.StatusUnknown] + counts[inbox.StatusUncertain]
 		}
 	}
 
@@ -55,15 +55,6 @@ func (m *Metrics) CollectOnce(ctx context.Context) (MetricsSnapshot, error) {
 			errs = errors.Join(errs, fmt.Errorf("quarantine metrics: %w", err))
 		} else {
 			next.Quarantine = openCount
-		}
-	}
-
-	if m.cfg.SagaManualRequired != nil {
-		manualCount, err := m.cfg.SagaManualRequired.CountManualRequired(collectCtx)
-		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("saga metrics: %w", err))
-		} else {
-			next.SagaManualRequired = manualCount
 		}
 	}
 
@@ -85,7 +76,7 @@ func (m *Metrics) CollectOnce(ctx context.Context) (MetricsSnapshot, error) {
 	return next, errs
 }
 
-// Run 实现 Runnable，周期采集 M1 观测快照直到 ctx 取消，可直接注册进 Runtime 托管运行。
+// Run 实现 Runnable，周期采集事件总线观测快照直到 ctx 取消，可直接注册进 Runtime 托管运行。
 func (m *Metrics) Run(ctx context.Context) error {
 	if m == nil {
 		return nil

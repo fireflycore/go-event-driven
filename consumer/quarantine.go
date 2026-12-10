@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
+	"github.com/fireflycore/gormx/tx"
 )
 
 const (
@@ -35,7 +37,7 @@ type QuarantineConfig struct {
 	IsTransientError func(error) bool
 }
 
-// DefaultQuarantineConfig 返回推荐的 M1 失败预算配置。
+// DefaultQuarantineConfig 返回推荐的 失败预算配置。
 func DefaultQuarantineConfig(defaultScope string) QuarantineConfig {
 	return QuarantineConfig{
 		DefaultScope:        defaultScope,
@@ -118,7 +120,12 @@ func (c QuarantineConfig) isTransient(err error) bool {
 	if errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, sql.ErrConnDone) ||
-		errors.Is(err, inbox.ErrInboxNotDone) {
+		errors.Is(err, inbox.ErrInboxNotDone) ||
+		errors.Is(err, inbox.ErrClaimContended) ||
+		errors.Is(err, inbox.ErrStaleClaim) ||
+		errors.Is(err, event.ErrRetryableOutcome) ||
+		errors.Is(err, event.ErrUncertainOutcome) ||
+		tx.IsCommitUncertain(err) {
 		return true
 	}
 	var netErr net.Error

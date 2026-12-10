@@ -14,7 +14,7 @@ type ConsumerConfig struct {
 	EnvSlot      string
 }
 
-// DefaultConsumerConfig 返回 M1 推荐的受控 Pull Consumer 绑定配置（显式逐条 ACK + MaxDeliver=-1）。
+// DefaultConsumerConfig 返回 推荐的受控 Pull Consumer 绑定配置（显式逐条 ACK + MaxDeliver=-1）。
 func DefaultConsumerConfig(streamName, consumerName, envSlot string) ConsumerConfig {
 	return ConsumerConfig{
 		StreamName:   streamName,
