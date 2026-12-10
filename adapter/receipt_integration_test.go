@@ -1,0 +1,401 @@
+//go:build integration
+
+package adapter
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/inbox"
+	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
+	"github.com/fireflycore/go-event-driven/migrations"
+	"github.com/fireflycore/go-event-driven/natsjs"
+	"github.com/fireflycore/go-event-driven/outbox"
+	"github.com/fireflycore/go-micro/app"
+	"github.com/fireflycore/gormx/tx"
+	"github.com/nats-io/nats.go/jetstream"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
+)
+
+// TestRemoteApplicationEventExecutionReceiptRoundTrip 覆盖生产装配入口的发布、执行和回执归集。
+// 需要独立预建的回执控制 Stream/Consumer 及对应运行凭证；不自行修改共享 Broker。
+func TestRemoteApplicationEventExecutionReceiptRoundTrip(t *testing.T) {
+	f := newReceiptFixture(t)
+	ctx, db, manager, natsConfig := f.ctx, f.db, f.manager, f.nats
+	descriptor := f.descriptor
+	const scope = "it.receipt.execution"
+	catalog, err := RegisterEvents(
+		DeclarePublish(descriptor),
+		SubscribeResult("probe", scope, descriptor, func(txCtx context.Context, env *event.Envelope) (event.HandlerResult, error) {
+			writeDB, err := manager.TxDB(txCtx)
+			if err != nil {
+				return event.HandlerResult{}, err
+			}
+			return event.SucceededResult("APPLIED", "applied", env.AggregateID),
+				writeDB.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventID).Error
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	application := f.application(t, "receipt-probe", catalog, ApplicationConfig{
+		Publisher: &PublishConfig{Stream: natsConfig.Stream},
+		Subscriptions: map[string]SubscriptionConfig{
+			"probe": {Stream: natsConfig.Stream, Consumer: natsConfig.Consumer},
+		},
+		Receipt: &ReceiptConfig{
+			PublishStream: natsConfig.ReceiptStream, PublishRole: natsConfig.ReceiptPublishRole,
+			ReceiveStream: natsConfig.ReceiptStream, ReceiveConsumer: natsConfig.ReceiptConsumer,
+			ReceiveRole: natsConfig.ReceiptReceiveRole,
+		},
+	})
+	f.start(t, application)
+	eventID := f.publish(t, application)
+	f.waitReceipt(t, application, scope, eventID)
+	var effects int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventID).Scan(&effects); err != nil || effects != 1 {
+		t.Fatalf("business effect: count=%d err=%v", effects, err)
+	}
+}
+
+// Two active instances share the same durable consumer and database arbitration.
+// A failed handler write must roll back; a transport duplicate must not reapply it.
+func TestRemoteApplicationReceiptRetryAndDuplicateAcrossInstances(t *testing.T) {
+	f := newReceiptFixture(t)
+	const scope = "it.receipt.retry"
+	var calls atomic.Int32
+	catalog, err := RegisterEvents(
+		DeclarePublish(f.descriptor),
+		SubscribeResult("probe", scope, f.descriptor, func(ctx context.Context, env *event.Envelope) (event.HandlerResult, error) {
+			db, err := f.manager.TxDB(ctx)
+			if err != nil {
+				return event.HandlerResult{}, err
+			}
+			if err := db.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventID).Error; err != nil {
+				return event.HandlerResult{}, err
+			}
+			if calls.Add(1) == 1 {
+				return event.HandlerResult{}, errors.New("temporary failure after business write")
+			}
+			return event.SucceededResult("APPLIED", "applied", env.AggregateID), nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := ApplicationConfig{
+		Publisher: &PublishConfig{Stream: f.nats.Stream},
+		Subscriptions: map[string]SubscriptionConfig{
+			"probe": {Stream: f.nats.Stream, Consumer: f.nats.Consumer},
+		},
+		Receipt: &ReceiptConfig{
+			PublishStream: f.nats.ReceiptStream, PublishRole: f.nats.ReceiptPublishRole,
+			ReceiveStream: f.nats.ReceiptStream, ReceiveConsumer: f.nats.ReceiptConsumer,
+			ReceiveRole: f.nats.ReceiptReceiveRole,
+		},
+	}
+	first := f.application(t, "receipt-a", catalog, cfg)
+	second := f.application(t, "receipt-b", catalog, cfg)
+	f.start(t, first, second)
+	eventID := f.publish(t, first)
+	f.waitReceipt(t, first, scope, eventID)
+	sequence := f.duplicate(t, first, eventID)
+	// A resolved retry record can suppress a duplicate before Inbox arbitration.
+	// Wait for the Broker acknowledgement rather than requiring another execution.
+	f.waitTransportAck(t, sequence)
+	var effects, receipts int
+	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventID).Scan(&effects); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1`, eventID).Scan(&receipts); err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := first.QueryExecutionAttempts(f.ctx, scope, eventID)
+	failed, succeeded := 0, 0
+	for _, attempt := range attempts {
+		if attempt.ExecutorInstance != "receipt-a" && attempt.ExecutorInstance != "receipt-b" {
+			t.Fatalf("unknown executor: %+v", attempt)
+		}
+		switch attempt.Status {
+		case inbox.AttemptStatusFailed:
+			failed++
+		case inbox.AttemptStatusSucceeded:
+			succeeded++
+		}
+	}
+	if err != nil || calls.Load() != 2 || effects != 1 || receipts != 1 || failed != 1 || succeeded != 1 {
+		t.Fatalf("retry/duplicate invariant: calls=%d effects=%d receipts=%d attempts=%+v err=%v", calls.Load(), effects, receipts, attempts, err)
+	}
+}
+
+// Leave an event in the database before startup, then leave its receipt unread
+// in JetStream. Recreating both runtimes must recover each boundary durably.
+func TestRemoteApplicationReceiptRecoveryAfterRestart(t *testing.T) {
+	f := newReceiptFixture(t)
+	const scope = "it.receipt.restart"
+	publisherCatalog, err := RegisterEvents(DeclarePublish(f.descriptor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumerCatalog, err := RegisterEvents(SubscribeResult("probe", scope, f.descriptor, func(ctx context.Context, env *event.Envelope) (event.HandlerResult, error) {
+		db, err := f.manager.TxDB(ctx)
+		if err != nil {
+			return event.HandlerResult{}, err
+		}
+		return event.SucceededResult("APPLIED", "applied", env.AggregateID), db.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventID).Error
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisherConfig := ApplicationConfig{Publisher: &PublishConfig{Stream: f.nats.Stream}}
+	before := f.application(t, "publisher-before", publisherCatalog, publisherConfig)
+	eventID := f.publish(t, before)
+	f.stop(t, before)
+	consumerConfig := ApplicationConfig{
+		Subscriptions: map[string]SubscriptionConfig{"probe": {Stream: f.nats.Stream, Consumer: f.nats.Consumer}},
+		Receipt:       &ReceiptConfig{PublishStream: f.nats.ReceiptStream, PublishRole: f.nats.ReceiptPublishRole},
+	}
+	publisher := f.application(t, "publisher-after", publisherCatalog, publisherConfig)
+	executor := f.application(t, "executor-before", consumerCatalog, consumerConfig)
+	f.start(t, publisher, executor)
+	f.wait(t, func() bool {
+		var sent int
+		if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1 AND status='SENT'`, eventID).Scan(&sent); err != nil {
+			t.Fatal(err)
+		}
+		return sent == 1
+	})
+	view, err := publisher.QueryPublication(f.ctx, eventID)
+	if err != nil || len(view.Receipts) != 0 || view.Publication.SourceInstance != "publisher-before" {
+		t.Fatalf("receipt should remain unread across restart: view=%+v err=%v", view, err)
+	}
+	f.stop(t, publisher, executor)
+	publisherConfig.Receipt = &ReceiptConfig{
+		ReceiveStream: f.nats.ReceiptStream, ReceiveConsumer: f.nats.ReceiptConsumer, ReceiveRole: f.nats.ReceiptReceiveRole,
+	}
+	restarted := f.application(t, "publisher-restarted", publisherCatalog, publisherConfig)
+	restartedExecutor := f.application(t, "executor-after", consumerCatalog, consumerConfig)
+	f.start(t, restarted, restartedExecutor)
+	f.waitReceipt(t, restarted, scope, eventID)
+	f.duplicate(t, restarted, eventID)
+	f.waitDuplicate(t, restarted, scope, eventID)
+	var effects int
+	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventID).Scan(&effects); err != nil || effects != 1 {
+		t.Fatalf("restart reapplied business effect: count=%d err=%v", effects, err)
+	}
+}
+
+type receiptFixture struct {
+	ctx        context.Context
+	db         *sql.DB
+	manager    *tx.Manager
+	nats       eventtest.NATSConfig
+	descriptor event.EventDescriptor
+}
+
+func newReceiptFixture(t *testing.T) *receiptFixture {
+	t.Helper()
+	natsConfig := eventtest.LoadNATS(t, "publisher", "consumer")
+	receiptStream, receiptConsumer := natsConfig.ReceiptStream, natsConfig.ReceiptConsumer
+	if receiptStream == "" || receiptConsumer == "" {
+		t.Skip("receipt test requires nats.receipt_stream and nats.receipt_consumer; see test.md")
+	}
+	pg := eventtest.LoadPostgres(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	admin := eventtest.OpenPostgres(t, pg, "")
+	schema := fmt.Sprintf("it_application_receipt_%d", time.Now().UnixNano())
+	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	db := eventtest.OpenPostgres(t, pg, schema)
+	if _, err := migrations.Apply(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE it_receipt_effect (event_id TEXT PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	orm, err := gorm.Open(postgres.New(postgres.Config{Conn: db}), &gorm.Config{Logger: gormlogger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := tx.NewManager(orm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &receiptFixture{ctx: ctx, db: db, manager: manager, nats: natsConfig, descriptor: event.EventDescriptor{
+		EventType:     "it.receipt.executed.v1",
+		MajorVersion:  1,
+		Domain:        "receipt",
+		EventName:     "executed",
+		Semantics:     event.SemanticsSnapshot,
+		ScopePolicy:   event.ScopePolicyTenantOnly,
+		AggregateType: "receipt_probe",
+	}}
+}
+
+func (f *receiptFixture) application(t *testing.T, instance string, catalog *Catalog, cfg ApplicationConfig) *Application {
+	t.Helper()
+	cfg.Enabled, cfg.URL, cfg.CertDir = true, f.nats.URL, f.nats.CertDir
+	cfg.HomeRegion, cfg.InstanceID = "test", instance
+	application, err := NewApplication(cfg, &app.Config{Id: f.nats.ProviderAppID, Env: f.nats.Env}, f.manager, catalog, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := application.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	return application
+}
+
+func (f *receiptFixture) start(t *testing.T, applications ...*Application) {
+	t.Helper()
+	for _, application := range applications {
+		if err := application.runtime.Start(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (f *receiptFixture) stop(t *testing.T, applications ...*Application) {
+	t.Helper()
+	for _, application := range applications {
+		if err := application.Stop(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (f *receiptFixture) publish(t *testing.T, application *Application) string {
+	t.Helper()
+	var eventID string
+	if err := f.manager.InRootTx(f.ctx, func(txCtx context.Context) error {
+		var err error
+		eventID, err = application.Publish(txCtx, f.descriptor.EventType, []byte(`{"probe":true}`),
+			outbox.WithTenant("it_tenant"), outbox.WithAggregate("receipt_probe", "probe", 1))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return eventID
+}
+
+func (f *receiptFixture) waitReceipt(t *testing.T, application *Application, scope, eventID string) {
+	t.Helper()
+	f.wait(t, func() bool {
+		view, err := application.QueryPublication(f.ctx, eventID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(view.Receipts) == 1 {
+			r := view.Receipts[0]
+			if r.SubscriptionID != scope || r.Outcome != event.OutcomeSucceeded || r.ResultRevision != 1 {
+				t.Fatalf("unexpected received receipt: %+v", r)
+			}
+			var effects, sent int
+			if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventID).Scan(&effects); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1 AND status='SENT'`, eventID).Scan(&sent); err != nil {
+				t.Fatal(err)
+			}
+			attempts, err := application.QueryExecutionAttempts(f.ctx, scope, eventID)
+			succeeded := 0
+			for _, attempt := range attempts {
+				if attempt.Status == inbox.AttemptStatusSucceeded {
+					succeeded++
+				}
+			}
+			if err != nil || effects != 1 || succeeded != 1 {
+				t.Fatalf("incomplete durable round trip: effects=%d sent=%d attempts=%+v err=%v", effects, sent, attempts, err)
+			}
+			// 接收端可能比中继 MarkSent 更快；等待两端的持久化状态均完成。
+			if sent == 1 {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (f *receiptFixture) duplicate(t *testing.T, application *Application, eventID string) uint64 {
+	t.Helper()
+	view, err := application.QueryPublication(f.ctx, eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, js, err := natsjs.Connect(f.nats.Publisher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	// A different transport ID bypasses Broker deduplication, exercising the Inbox.
+	ack, err := js.Publish(f.ctx, view.Publication.Subject, view.Publication.EnvelopeBytes,
+		jetstream.WithMsgID("duplicate-"+eventID), jetstream.WithExpectStream(f.nats.Stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ack.Sequence
+}
+
+func (f *receiptFixture) waitTransportAck(t *testing.T, sequence uint64) {
+	t.Helper()
+	nc, js, err := natsjs.Connect(f.nats.Subscriber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	consumer, err := js.Consumer(f.ctx, f.nats.Stream, f.nats.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.wait(t, func() bool {
+		info, err := consumer.Info(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumAckPending == 0 && info.AckFloor.Stream >= sequence
+	})
+}
+
+func (f *receiptFixture) waitDuplicate(t *testing.T, application *Application, scope, eventID string) {
+	t.Helper()
+	f.wait(t, func() bool {
+		attempts, err := application.QueryExecutionAttempts(f.ctx, scope, eventID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, attempt := range attempts {
+			if attempt.Status == inbox.AttemptStatusDuplicate {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (f *receiptFixture) wait(t *testing.T, condition func() bool) {
+	t.Helper()
+	for !condition() {
+		select {
+		case <-f.ctx.Done():
+			t.Fatal("durable event/receipt condition timed out: ", f.ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}

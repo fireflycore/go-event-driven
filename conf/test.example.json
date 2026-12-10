@@ -1,0 +1,25 @@
+{
+  "postgres": {
+    "address": "127.0.0.1:5432",
+    "database": "library_test",
+    "username": "test_user",
+    "password": "replace-me",
+    "tls": {
+      "ca_cert": "certs/postgres/ca.pem",
+      "client_cert": "certs/postgres/client.pem",
+      "client_cert_key": "certs/postgres/client-key.pem"
+    },
+    "secondary_database": "library_test_b"
+  },
+  "nats": {
+    "url": "tls://127.0.0.1:4222",
+    "stream": "LIBRARY_TEST_EVENTS",
+    "consumer": "LIBRARY_TEST_SNAPSHOT",
+    "env": "test",
+    "provider_app_id": "test_app",
+    "cert_dir": "certs/nats",
+    "server_name": "localhost",
+    "receipt_stream": "",
+    "receipt_consumer": ""
+  }
+}
