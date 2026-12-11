@@ -15,7 +15,6 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/gormx/tx"
 	"gorm.io/driver/postgres"
@@ -67,9 +66,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 	})
 
 	sqlDB := eventtest.OpenPostgres(t, cfg, schemaName)
-	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
-		t.Fatalf("apply migrations: %v", err)
-	}
+	eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_q_projections (
 			aggregate_id TEXT   PRIMARY KEY,

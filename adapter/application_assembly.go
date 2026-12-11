@@ -48,9 +48,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 			}
 		}
 	}()
-	options := []RuntimeOption{
-		WithPrecheck("event_schema", MigrationsPrecheck(sqlDB)),
-	}
+	var options []RuntimeOption
 	clients := make(map[string]jetstream.JetStream)
 	connect := func(role string) (jetstream.JetStream, error) {
 		if js, exists := clients[role]; exists {

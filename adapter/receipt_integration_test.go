@@ -14,7 +14,6 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-micro/app"
@@ -222,9 +221,7 @@ func newReceiptFixture(t *testing.T) *receiptFixture {
 		}
 	})
 	db := eventtest.OpenPostgres(t, pg, schema)
-	if _, err := migrations.Apply(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	eventtest.InitializeSchema(t, db)
 	if _, err := db.ExecContext(ctx, `CREATE TABLE it_receipt_effect (event_id TEXT PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}

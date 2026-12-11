@@ -13,7 +13,6 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-micro/app"
 	"github.com/fireflycore/gormx/tx"
@@ -28,9 +27,7 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 	db, sqlDB, _ := openBridgeTestSchema(t, pg)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
-		t.Fatal(err)
-	}
+	eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `CREATE TABLE application_projection (
 		id text PRIMARY KEY,
 		event_type text NOT NULL,

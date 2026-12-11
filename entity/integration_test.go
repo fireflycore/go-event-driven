@@ -1,25 +1,24 @@
 //go:build integration
 
-package migrations_test
+package entity_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"testing"
 	"time"
 
+	"github.com/fireflycore/go-event-driven/entity"
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/go-event-driven/receipt"
 )
 
-func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
+func TestRemotePostgreSQLEntitiesConstraintsAndIndexes(t *testing.T) {
 	cfg := eventtest.LoadPostgres(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -46,75 +45,9 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 
 	db := eventtest.OpenPostgres(t, cfg, schemaName)
 
-	// 1. 未显式迁移前，VerifyApplied 必须报迁移表不存在（确保未偷偷 AutoMigrate）。
-	if err := migrations.VerifyApplied(ctx, db); !errors.Is(err, migrations.ErrSchemaMigrationsTableMissing) {
-		t.Fatalf("expected ErrSchemaMigrationsTableMissing before Apply, got %v", err)
-	}
-
-	// 2. 并发首次迁移由数据库锁仲裁，合计只应用一次；随后幂等重跑。
-	type applyResult struct {
-		records []migrations.AppliedMigration
-		err     error
-	}
-	results := make(chan applyResult, 2)
-	start := make(chan struct{})
-	for i := 0; i < 2; i++ {
-		go func() {
-			<-start
-			records, err := migrations.Apply(ctx, db)
-			results <- applyResult{
-				records: records,
-				err:     err,
-			}
-		}()
-	}
-	close(start)
-	totalApplied := 0
-	for i := 0; i < 2; i++ {
-		result := <-results
-		if result.err != nil {
-			t.Fatalf("concurrent Apply failed: %v", result.err)
-		}
-		totalApplied += len(result.records)
-	}
-	allMigrations, err := migrations.Migrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if totalApplied != len(allMigrations) {
-		t.Fatalf("concurrent Apply must apply each migration exactly once, got %d", totalApplied)
-	}
-	applied, err := migrations.Applied(ctx, db)
-	if err != nil {
-		t.Fatalf("Applied failed: %v", err)
-	}
-	if len(applied) != len(allMigrations) || applied[0].Version != 1 {
-		t.Fatalf("unexpected applied migrations: %+v", applied)
-	}
-	secondRun, err := migrations.Apply(ctx, db)
-	if err != nil {
-		t.Fatalf("idempotent second Apply failed: %v", err)
-	}
-	if len(secondRun) != 0 {
-		t.Fatalf("expected 0 newly applied migrations on second run, got %+v", secondRun)
-	}
-	if err := migrations.VerifyApplied(ctx, db); err != nil {
-		t.Fatalf("VerifyApplied after Apply failed: %v", err)
-	}
-
-	// 3. 校验和防篡改验证。
-	origChecksum := applied[0].Checksum
-	if _, err := db.ExecContext(ctx, `UPDATE sys_event_schema_migrations SET checksum = 'tampered' WHERE version = 1`); err != nil {
-		t.Fatalf("tamper checksum failed: %v", err)
-	}
-	if err := migrations.VerifyApplied(ctx, db); !errors.Is(err, migrations.ErrChecksumMismatch) {
-		t.Fatalf("expected ErrChecksumMismatch on VerifyApplied, got %v", err)
-	}
-	if _, err := migrations.Apply(ctx, db); !errors.Is(err, migrations.ErrChecksumMismatch) {
-		t.Fatalf("expected ErrChecksumMismatch on Apply, got %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `UPDATE sys_event_schema_migrations SET checksum = $1 WHERE version = 1`, origChecksum); err != nil {
-		t.Fatalf("restore checksum failed: %v", err)
+	orm := eventtest.InitializeSchema(t, db)
+	if orm.Migrator().HasTable("sys_event_schema_migrations") {
+		t.Fatal("entity initialization must not create a migration version table")
 	}
 
 	// 4. 核对全部标准表与索引在独占 schema 下存在。
@@ -126,7 +59,6 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		receipt.ReceivedTableName,
 		quarantine.TableName,
 		quarantine.CommandTableName,
-		migrations.SchemaMigrationsTable,
 	}
 	for _, tbl := range expectedTables {
 		var exists bool
@@ -394,4 +326,17 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 			t.Fatal("expected FK ON DELETE RESTRICT to reject deleting quarantine row with command audit")
 		}
 	})
+	// 重复按实体初始化必须保留已有事件记录。
+	t.Run("repeated entity initialization", func(t *testing.T) {
+		var before int64
+		if err := orm.Model(&entity.Outbox{}).Count(&before).Error; err != nil {
+			t.Fatal(err)
+		}
+		eventtest.InitializeSchema(t, db)
+		var after int64
+		if err := orm.Model(&entity.Outbox{}).Count(&after).Error; err != nil || before != after {
+			t.Fatalf("reinitialization lost event records: before=%d after=%d err=%v", before, after, err)
+		}
+	})
+
 }

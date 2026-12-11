@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 表结构统一收敛到 `entity`，通过 `entity.Models()` 与业务实体一并注册到 gormx；移除 SQL 迁移包、版本表及结构校验门控，实体标签保留主键、索引、状态约束与审计外键。
 - 统一公共字段、接口和函数的 `ID` 命名为 `Id`，例如 `EventId`、`NewEventId`、`AppendWithId` 和 `GetByEventId`；SQL 列、JSON 键与消息头保持不变。
 - 同步测试中的调用名称和接入示例。
 

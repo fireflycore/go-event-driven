@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 	"github.com/fireflycore/go-event-driven/consumer"
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
@@ -82,25 +80,8 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	gormDB, sqlDB, _ := openBridgeTestSchema(t, pgConfig)
 	ctx := context.Background()
 
-	// 1. 启动门控校验：迁移未执行前，Runtime.Start 必须拒绝拉起任何后台 Worker。
-	precheckFailRT, err := adapter.NewRuntime(
-		adapter.RuntimeConfig{
-			GracePeriod:     5 * time.Second,
-			PrecheckTimeout: 5 * time.Second,
-		},
-		adapter.WithPrecheck("migrations", adapter.MigrationsPrecheck(sqlDB)),
-	)
-	if err != nil {
-		t.Fatalf("NewRuntime precheck gate: %v", err)
-	}
-	if err := precheckFailRT.Start(ctx); !errors.Is(err, adapter.ErrPrecheckFailed) || !errors.Is(err, migrations.ErrSchemaMigrationsTableMissing) {
-		t.Fatalf("expected ErrPrecheckFailed wrapping ErrSchemaMigrationsTableMissing before Apply, got %v", err)
-	}
-
-	// 2. 显式执行版本化迁移并建业务投影表。
-	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
-		t.Fatalf("migrations.Apply: %v", err)
-	}
+	// 2. 按实体初始化并建业务投影表。
+	eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_microbridge_user_projection (
 			aggregate_key TEXT        PRIMARY KEY,
@@ -348,7 +329,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		t.Fatalf("quarantine.NewWorker: %v", err)
 	}
 
-	// 6. 注册至 adapter.Runtime 托管生命周期（含三大只读预检与 LIFO 清理）。
+	// 6. 注册至 adapter.Runtime 托管生命周期（含 NATS 绑定预检与 LIFO 清理）。
 	var closedConnOrder []string
 	var closeMu sync.Mutex
 	rt, err := adapter.NewRuntime(
@@ -357,7 +338,6 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 			PrecheckTimeout: 8 * time.Second,
 			Logger:          srvLog,
 		},
-		adapter.WithPrecheck("migrations", adapter.MigrationsPrecheck(sqlDB)),
 		adapter.WithPrecheck("nats_publisher", adapter.PublisherBindingPrecheck(natsPub)),
 		adapter.WithPrecheck("nats_consumer", adapter.ConsumerBindingPrecheck(pullCons)),
 		adapter.WithWorker("relay", relayWorker),

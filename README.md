@@ -15,10 +15,24 @@ Firefly 内部事件总线 Go SDK，专注**事件发布 → 业务执行 → �
 - `consumer/`：共享进度拉取运行器、心跳续期、确认边界及隔离接管。
 - `quarantine/`：毒消息与重试耗尽持久化隔离及受控重驱命令审计。
 - `natsjs/`：基于官方 `nats.go/jetstream` 的预建 Stream/Consumer 绑定核验与连接管理。
-- `migrations/`：纯事件 PostgreSQL baseline（`0001_event_bus_baseline.sql`，含 7 张事件与回执表，不含任何 `sys_saga_*` 表），显式 `Apply` / 启动只读 `VerifyApplied`。
+- `entity/`：7 张事件、执行、回执与隔离表的 GORM 实体及统一 `Models()` 注册入口，主键、索引、状态约束和审计外键由实体标签声明。
 - `adapter/`：应用统一入口 `RegisterEvents` / `NewApplication`、`Publish` / `QueryPublication` / `QueryExecutions`、配置结构（`group=messaging, key=events`）与多应用多实例组件示例（`adapter/component_example_test.go`）。
 
 ## 统一注册与配置示例
+
+在应用的数据层将事件实体与业务实体合并，一次注册到 gormx：
+
+```go
+import eventEntity "github.com/fireflycore/go-event-driven/entity"
+
+tables := append(businessModels, eventEntity.Models()...)
+postgresConfig.WithTables(tables)
+postgresConfig.DisableForeignKeyConstraintWhenMigrating = false
+postgresConfig.WithAutoMigrate(false)
+db, err := gormx.NewPostgres(postgresConfig)
+```
+
+首次建表或结构调整由应用在受控初始化流程中开启 `WithAutoMigrate(true)`；普通启动关闭自动建表。`WithTables` 设置完整集合，多库实体应合并后调用一次。库本身不执行 SQL 迁移，不维护迁移版本表，也不提供表结构校验 API；`NewApplication` 不执行表结构门控。数据库约束在写入时生效。
 
 ```go
 catalog, err := adapter.RegisterEvents(

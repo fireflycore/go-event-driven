@@ -57,12 +57,12 @@ go test -tags=integration -race -p=1 -count=1 -v ./...
 
 | 测试包 | 所需配置 |
 | --- | --- |
-| `migrations`、`relay`、`inbox`、`quarantine` | `postgres`，一个数据库 |
+| `entity`、`relay`、`inbox`、`quarantine` | `postgres`，一个数据库 |
 | `outbox` | `postgres`，另需不同的 `secondary_database` |
 | `natsjs` | `nats`，仅 publisher 角色 |
 | `consumer`、`adapter` | `postgres` 和 NATS 发布/消费角色 |
 
-数据库账号需有创建/删除测试 schema、建表和读写权限；测试只清理自己创建的 schema。测试不自动部署数据库或消息服务。
+数据库账号需有创建/删除测试 schema、建表和读写权限；测试只清理自己创建的 schema。测试在隔离 schema 中按 `entity.Models()` 执行 GORM AutoMigrate，覆盖实体主键、索引、状态约束、审计外键和重复初始化保留数据。测试不自动部署数据库或消息服务。
 
 回执闭环另需填写 `nats.receipt_stream`、`nats.receipt_consumer`，预建独立控制 Stream，Subject 为 `rcpt.<env>.<provider_app_id>`。事件和回执 Stream 均使用 Limits 保留策略、DiscardNew；两个 durable pull consumer 使用显式 ACK、`MaxDeliver=-1`，测试期间不自动过期。
 

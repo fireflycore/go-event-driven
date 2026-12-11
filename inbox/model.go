@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fireflycore/go-event-driven/entity"
 	"github.com/fireflycore/go-event-driven/event"
 )
 
@@ -18,134 +19,46 @@ const TableName = "sys_inbox"
 const AttemptTableName = "sys_event_execution_attempt"
 
 // Status 表示 sys_inbox 记录的业务处理与恢复状态。
-type Status string
+type Status = entity.InboxStatus
 
 const (
-	StatusProcessing      Status = "PROCESSING"
-	StatusSucceeded       Status = "SUCCEEDED"
-	StatusRejected        Status = "REJECTED"
-	StatusUnknown         Status = "UNKNOWN"
-	StatusUncertain       Status = "UNCERTAIN"
-	StatusRetryPending    Status = "RETRY_PENDING"
-	StatusRetryableFailed Status = "RETRYABLE_FAILED"
-	StatusQuarantined     Status = "QUARANTINED"
-	StatusFailed          Status = "FAILED"
+	StatusProcessing      = entity.InboxStatusProcessing
+	StatusSucceeded       = entity.InboxStatusSucceeded
+	StatusRejected        = entity.InboxStatusRejected
+	StatusUnknown         = entity.InboxStatusUnknown
+	StatusUncertain       = entity.InboxStatusUncertain
+	StatusRetryPending    = entity.InboxStatusRetryPending
+	StatusRetryableFailed = entity.InboxStatusRetryableFailed
+	StatusQuarantined     = entity.InboxStatusQuarantined
+	StatusFailed          = entity.InboxStatusFailed
 )
 
-// IsTerminalResult 返回该执行状态是否已有已提交的业务终态结果（成功或确定性业务拒绝）。
-func (s Status) IsTerminalResult() bool {
-	return s == StatusSucceeded || s == StatusRejected
-}
-
 // RecoveryPolicy 表示 EffectHandler 面对 UNKNOWN 结果时的显式恢复策略。
-type RecoveryPolicy string
+type RecoveryPolicy = entity.RecoveryPolicy
 
 const (
-	RecoveryPolicyIdempotentQueryOrRetry RecoveryPolicy = "IDEMPOTENT_QUERY_OR_RETRY"
-	RecoveryPolicyPauseForVerification   RecoveryPolicy = "PAUSE_FOR_VERIFICATION"
-	RecoveryPolicyAllowDuplicateRetry    RecoveryPolicy = "ALLOW_DUPLICATE_RETRY"
+	RecoveryPolicyIdempotentQueryOrRetry = entity.RecoveryPolicyIdempotentQueryOrRetry
+	RecoveryPolicyPauseForVerification   = entity.RecoveryPolicyPauseForVerification
+	RecoveryPolicyAllowDuplicateRetry    = entity.RecoveryPolicyAllowDuplicateRetry
 )
 
 // Record 映射 sys_inbox 标准执行与幂等仲裁表。
-type Record struct {
-	// ConsumerScope 为逻辑订阅职责标识（复合主键之一）。
-	ConsumerScope string `gorm:"column:consumer_scope;type:text;primaryKey"`
-	// EventId 为事件唯一标识（复合主键之一）。
-	EventId string `gorm:"column:event_id;type:uuid;primaryKey"`
-	// EventType 为消费的逻辑事件类型名。
-	EventType string `gorm:"column:event_type;type:text;not null;default:''"`
-	// HandlerMode 为处理器执行模式（TRANSACTIONAL / EFFECT）。
-	HandlerMode event.HandlerMode `gorm:"column:handler_mode;type:text;not null"`
-	// Status 为当前持久化执行状态。
-	Status Status `gorm:"column:status;type:text;not null"`
-	// ResultRevision 为结果单调修订号（供回执接收侧 CAS 防旧覆新）。
-	ResultRevision int64 `gorm:"column:result_revision;type:bigint;not null;default:0"`
-	// ResultCode 为业务结果码或确定性拒绝码。
-	ResultCode string `gorm:"column:result_code;type:text;not null;default:''"`
-	// ResultSummary 为可读结果摘要。
-	ResultSummary string `gorm:"column:result_summary;type:text;not null;default:''"`
-	// ResultRef 为关联业务对象或后台任务引用。
-	ResultRef string `gorm:"column:result_ref;type:text;not null;default:''"`
-	// ClaimToken 为当前执行租约令牌（防旧 worker 覆盖）。
-	ClaimToken int64 `gorm:"column:claim_token;type:bigint;not null;default:0"`
-	// OwnerInstance 为当前或最近执行实例标识。
-	OwnerInstance string `gorm:"column:owner_instance;type:text;not null;default:''"`
-	// OwnerRegion 为当前或最近执行地区标识。
-	OwnerRegion string `gorm:"column:owner_region;type:text;not null;default:''"`
-	// LockedUntil 为当前执行租约过期时间。
-	LockedUntil *time.Time `gorm:"column:locked_until;type:timestamptz"`
-	// ProcessedAt 为终态业务结果提交时间。
-	ProcessedAt *time.Time `gorm:"column:processed_at;type:timestamptz"`
-	// LastError 为最近一次执行错误说明。
-	LastError string `gorm:"column:last_error;type:text;not null;default:''"`
-	// CreatedAt 为记录创建时间。
-	CreatedAt time.Time `gorm:"column:created_at;type:timestamptz;not null"`
-	// UpdatedAt 为记录最近更新时间。
-	UpdatedAt time.Time `gorm:"column:updated_at;type:timestamptz;not null"`
-
-	// EffectKey 为外部副作用幂等键（EffectHandler 专用）。
-	EffectKey *string `gorm:"column:effect_key;type:text"`
-	// RequestDigest 为外部副作用请求摘要（EffectHandler 专用）。
-	RequestDigest *string `gorm:"column:request_digest;type:text"`
-	// EffectRequest 为持久化外部请求快照（EffectHandler 专用）。
-	EffectRequest []byte `gorm:"column:effect_request;type:bytea"`
-	// EffectPortId 为目标外部副作用端口标识（EffectHandler 专用）。
-	EffectPortId *string `gorm:"column:effect_port_id;type:text"`
-	// EffectSchemaVersion 为外部请求结构版本（EffectHandler 专用）。
-	EffectSchemaVersion *int32 `gorm:"column:effect_schema_version;type:integer"`
-	// RecoveryPolicy 为未明结果时的恢复策略（EffectHandler 专用）。
-	RecoveryPolicy *RecoveryPolicy `gorm:"column:recovery_policy;type:text"`
-	// NextRetryAt 为下一次恢复扫描时间。
-	NextRetryAt *time.Time `gorm:"column:next_retry_at;type:timestamptz"`
-	// RecoveryAttemptCount 为累计恢复尝试次数。
-	RecoveryAttemptCount int32 `gorm:"column:recovery_attempt_count;type:integer;not null;default:0"`
-	// ExternalResultRef 为外部系统返回的确认引用。
-	ExternalResultRef string `gorm:"column:external_result_ref;type:text;not null;default:''"`
-}
-
-func (Record) TableName() string { return TableName }
+type Record = entity.Inbox
 
 // AttemptStatus 表示单次消费尝试的状态。
-type AttemptStatus string
+type AttemptStatus = entity.AttemptStatus
 
 const (
-	AttemptStatusStarted   AttemptStatus = "STARTED"
-	AttemptStatusSucceeded AttemptStatus = "SUCCEEDED"
-	AttemptStatusRejected  AttemptStatus = "REJECTED"
-	AttemptStatusFailed    AttemptStatus = "FAILED"
-	AttemptStatusUncertain AttemptStatus = "UNCERTAIN"
-	AttemptStatusDuplicate AttemptStatus = "DUPLICATE"
+	AttemptStatusStarted   = entity.AttemptStatusStarted
+	AttemptStatusSucceeded = entity.AttemptStatusSucceeded
+	AttemptStatusRejected  = entity.AttemptStatusRejected
+	AttemptStatusFailed    = entity.AttemptStatusFailed
+	AttemptStatusUncertain = entity.AttemptStatusUncertain
+	AttemptStatusDuplicate = entity.AttemptStatusDuplicate
 )
 
 // AttemptRecord 映射 sys_event_execution_attempt，保留实际执行实例、地区、错误与耗时。
-type AttemptRecord struct {
-	// Id 为尝试记录唯一标识（UUID 主键）。
-	Id string `gorm:"column:id;type:uuid;primaryKey"`
-	// ConsumerScope 为所属逻辑订阅标识。
-	ConsumerScope string `gorm:"column:consumer_scope;type:text;not null"`
-	// EventId 为所属事件标识。
-	EventId string `gorm:"column:event_id;type:uuid;not null"`
-	// AttemptNo 为订阅内递增尝试序号。
-	AttemptNo int32 `gorm:"column:attempt_no;type:integer;not null"`
-	// ClaimToken 为本次尝试持有的租约令牌。
-	ClaimToken int64 `gorm:"column:claim_token;type:bigint;not null"`
-	// ExecutorInstance 为执行实例标识。
-	ExecutorInstance string `gorm:"column:executor_instance;type:text;not null;default:''"`
-	// ExecutorRegion 为执行所在地区标识。
-	ExecutorRegion string `gorm:"column:executor_region;type:text;not null;default:''"`
-	// Status 为本次尝试状态；DUPLICATE 表示仅复用已提交结果，未重做业务。
-	Status AttemptStatus `gorm:"column:status;type:text;not null"`
-	// ErrorMessage 为失败或拒绝时的错误详情。
-	ErrorMessage string `gorm:"column:error_message;type:text;not null;default:''"`
-	// StartedAt 为尝试开始时间。
-	StartedAt time.Time `gorm:"column:started_at;type:timestamptz;not null"`
-	// FinishedAt 为尝试结束时间。
-	FinishedAt *time.Time `gorm:"column:finished_at;type:timestamptz"`
-	// DurationMs 为单次执行耗时（毫秒）。
-	DurationMs int64 `gorm:"column:duration_ms;type:bigint;not null;default:0"`
-}
-
-func (AttemptRecord) TableName() string { return AttemptTableName }
+type AttemptRecord = entity.ExecutionAttempt
 
 // ExecutionFilter 描述按订阅、状态与时间范围查询执行记录的条件。
 type ExecutionFilter struct {

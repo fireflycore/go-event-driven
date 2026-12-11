@@ -13,7 +13,6 @@ import (
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/relay"
@@ -42,9 +41,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 	})
 
 	sqlDB := eventtest.OpenPostgres(t, cfg, schemaName)
-	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
-		t.Fatalf("apply migrations: %v", err)
-	}
+	eventtest.InitializeSchema(t, sqlDB)
 	gormDB, err := gorm.Open(postgres.New(postgres.Config{
 		Conn: sqlDB,
 	}), &gorm.Config{

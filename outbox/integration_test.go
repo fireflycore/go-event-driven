@@ -14,7 +14,6 @@ import (
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/gormx/tx"
 	"gorm.io/driver/postgres"
@@ -64,9 +63,7 @@ func openIsolatedSchemaDB(t *testing.T, ctx context.Context, node eventtest.Post
 	})
 
 	sqlDB := eventtest.OpenPostgres(t, node, schemaName)
-	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
-		t.Fatalf("apply migrations on %s.%s: %v", node.Database, schemaName, err)
-	}
+	eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_business_orders (
 			id        TEXT   PRIMARY KEY,

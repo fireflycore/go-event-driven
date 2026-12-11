@@ -15,7 +15,6 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/gormx/tx"
@@ -38,9 +37,7 @@ func executionDatabase(t *testing.T) (*sql.DB, *tx.Manager) {
 		}
 	})
 	db := eventtest.OpenPostgres(t, cfg, schema)
-	if _, err := migrations.Apply(context.Background(), db); err != nil {
-		t.Fatal(err)
-	}
+	eventtest.InitializeSchema(t, db)
 	orm, err := gorm.Open(postgres.New(postgres.Config{Conn: db}), &gorm.Config{Logger: gormlogger.Discard})
 	if err != nil {
 		t.Fatal(err)

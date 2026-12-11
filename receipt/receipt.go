@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
+	"github.com/fireflycore/go-event-driven/entity"
 	"github.com/fireflycore/go-event-driven/event"
 )
 
@@ -28,13 +28,13 @@ var (
 )
 
 // OutboxStatus 表示待发回执的投递状态。
-type OutboxStatus string
+type OutboxStatus = entity.ReceiptOutboxStatus
 
 const (
-	OutboxStatusPending OutboxStatus = "PENDING"
-	OutboxStatusSending OutboxStatus = "SENDING"
-	OutboxStatusSent    OutboxStatus = "SENT"
-	OutboxStatusDead    OutboxStatus = "DEAD"
+	OutboxStatusPending = entity.ReceiptOutboxStatusPending
+	OutboxStatusSending = entity.ReceiptOutboxStatusSending
+	OutboxStatusSent    = entity.ReceiptOutboxStatusSent
+	OutboxStatusDead    = entity.ReceiptOutboxStatusDead
 )
 
 // Envelope 表示跨服务传输的可靠业务执行回执信封。
@@ -162,83 +162,7 @@ func UnmarshalEnvelope(data []byte) (*Envelope, error) {
 }
 
 // PendingRecord 映射消费方待发回执表 sys_event_receipt_outbox。
-type PendingRecord struct {
-	// ReceiptId 为回执全局唯一标识（主键）。
-	ReceiptId string `gorm:"column:receipt_id;type:uuid;primaryKey"`
-	// EventId 为对应原事件标识。
-	EventId string `gorm:"column:event_id;type:uuid;not null"`
-	// EventType 为对应原事件类型名。
-	EventType string `gorm:"column:event_type;type:text;not null"`
-	// SubscriptionId 为产出回执的逻辑订阅标识。
-	SubscriptionId string `gorm:"column:consumer_scope;type:text;not null"`
-	// ResultRevision 为结果单调修订号。
-	ResultRevision int64 `gorm:"column:result_revision;type:bigint;not null"`
-	// Outcome 为结果分类（SUCCEEDED/REJECTED/QUARANTINED）。
-	Outcome event.ExecutionOutcome `gorm:"column:outcome;type:text;not null"`
-	// ResultCode 为业务结果码或拒绝码。
-	ResultCode string `gorm:"column:result_code;type:text;not null;default:''"`
-	// ResultSummary 为结果摘要。
-	ResultSummary string `gorm:"column:result_summary;type:text;not null;default:''"`
-	// ResultRef 为业务单号或任务引用。
-	ResultRef string `gorm:"column:result_ref;type:text;not null;default:''"`
-	// SourceService 为原发布方稳定服务名。
-	SourceService string `gorm:"column:source_service;type:text;not null"`
-	// TargetSubject 为隔离回执控制主题（rcpt.<env>.<source_service>）。
-	TargetSubject string `gorm:"column:target_subject;type:text;not null"`
-	// PayloadBytes 为回执信封序列化字节。
-	PayloadBytes []byte `gorm:"column:payload_bytes;type:bytea;not null"`
-	// Status 为待发回执中继状态。
-	Status OutboxStatus `gorm:"column:status;type:text;not null;default:PENDING"`
-	// ClaimToken 为发送中继租约令牌。
-	ClaimToken int64 `gorm:"column:claim_token;type:bigint;not null;default:0"`
-	// RetryCount 为已尝试重试发送次数。
-	RetryCount int32 `gorm:"column:retry_count;type:integer;not null;default:0"`
-	// NextRetryAt 为下一次允许发送时间。
-	NextRetryAt time.Time `gorm:"column:next_retry_at;type:timestamptz;not null"`
-	// LockedUntil 为当前发送租约过期时间。
-	LockedUntil *time.Time `gorm:"column:locked_until;type:timestamptz"`
-	// LastError 为最近一次发送错误说明。
-	LastError string `gorm:"column:last_error;type:text;not null;default:''"`
-	// CreatedAt 为待发回执入库时间。
-	CreatedAt time.Time `gorm:"column:created_at;type:timestamptz;not null"`
-	// SentAt 为回执投递确认时间。
-	SentAt *time.Time `gorm:"column:sent_at;type:timestamptz"`
-}
-
-func (PendingRecord) TableName() string { return OutboxTableName }
+type PendingRecord = entity.ReceiptOutbox
 
 // ReceivedRecord 映射发布方已收回执表 sys_event_receipt_received。
-type ReceivedRecord struct {
-	// ReceiptId 为最新已接收回执的唯一标识。
-	ReceiptId string `gorm:"column:receipt_id;type:uuid;not null"`
-	// EventId 为对应原发布事件标识（复合主键之一）。
-	EventId string `gorm:"column:event_id;type:uuid;primaryKey"`
-	// EventType 为对应原发布事件类型名。
-	EventType string `gorm:"column:event_type;type:text;not null"`
-	// SubscriptionId 为回执来源逻辑订阅标识（复合主键之一）。
-	SubscriptionId string `gorm:"column:consumer_scope;type:text;primaryKey"`
-	// ResultRevision 为最新已接受的结果单调修订号。
-	ResultRevision int64 `gorm:"column:result_revision;type:bigint;not null"`
-	// Outcome 为已接收的结果分类。
-	Outcome event.ExecutionOutcome `gorm:"column:outcome;type:text;not null"`
-	// ResultCode 为业务结果码或拒绝码。
-	ResultCode string `gorm:"column:result_code;type:text;not null;default:''"`
-	// ResultSummary 为结果摘要。
-	ResultSummary string `gorm:"column:result_summary;type:text;not null;default:''"`
-	// ResultRef 为业务单号或任务引用。
-	ResultRef string `gorm:"column:result_ref;type:text;not null;default:''"`
-	// ExecutorService 为消费执行服务名。
-	ExecutorService string `gorm:"column:executor_service;type:text;not null;default:''"`
-	// ExecutorInstance 为消费执行实例标识。
-	ExecutorInstance string `gorm:"column:executor_instance;type:text;not null;default:''"`
-	// ExecutorRegion 为消费执行地区标识。
-	ExecutorRegion string `gorm:"column:executor_region;type:text;not null;default:''"`
-	// OccurredAt 为消费侧结果产生时间。
-	OccurredAt time.Time `gorm:"column:occurred_at;type:timestamptz;not null"`
-	// ReceivedAt 为发布侧首次收到回执时间。
-	ReceivedAt time.Time `gorm:"column:received_at;type:timestamptz;not null"`
-	// UpdatedAt 为发布侧最近更新修订时间。
-	UpdatedAt time.Time `gorm:"column:updated_at;type:timestamptz;not null"`
-}
-
-func (ReceivedRecord) TableName() string { return ReceivedTableName }
+type ReceivedRecord = entity.ReceiptReceived

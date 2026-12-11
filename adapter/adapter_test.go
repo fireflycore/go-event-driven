@@ -524,8 +524,8 @@ func TestRuntimeLifecyclePrecheckOrderAndTimeout(t *testing.T) {
 			GracePeriod:     2 * time.Second,
 			PrecheckTimeout: 1 * time.Second,
 		},
-		WithPrecheck("migrations", func(context.Context) error {
-			return errors.New("schema missing")
+		WithPrecheck("dependency", func(context.Context) error {
+			return errors.New("dependency unavailable")
 		}),
 		WithWorker("relay", funcWorker{
 			fn: func(ctx context.Context) error {

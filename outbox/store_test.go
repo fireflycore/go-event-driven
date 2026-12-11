@@ -112,7 +112,42 @@ func (c *stubConn) QueryContext(_ context.Context, query string, args []driver.N
 	copied := make([]driver.NamedValue, len(args))
 	copy(copied, args)
 	c.state.execArgs = append(c.state.execArgs, copied)
+	// 实体中的数据库时间默认值会使 GORM 使用 INSERT RETURNING。
+	if _, returned, ok := strings.Cut(query, " RETURNING "); ok && strings.HasPrefix(query, `INSERT INTO "sys_outbox"`) {
+		opening := strings.Index(query, "(")
+		closing := strings.Index(query, ")")
+		inserted := make(map[string]driver.Value)
+		for i, column := range strings.Split(query[opening+1:closing], ",") {
+			if i < len(args) {
+				inserted[strings.Trim(column, ` "`)] = args[i].Value
+			}
+		}
+		row := &stubReturnedRow{}
+		for _, column := range strings.Split(returned, ",") {
+			name := strings.Trim(column, ` "`)
+			row.columns = append(row.columns, name)
+			row.values = append(row.values, inserted[name])
+		}
+		return row, nil
+	}
 	return &stubEmptyRows{}, nil
+}
+
+type stubReturnedRow struct {
+	columns []string
+	values  []driver.Value
+	done    bool
+}
+
+func (r *stubReturnedRow) Columns() []string { return r.columns }
+func (r *stubReturnedRow) Close() error      { return nil }
+func (r *stubReturnedRow) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	copy(dest, r.values)
+	return nil
 }
 
 func (c *stubConn) Ping(context.Context) error {

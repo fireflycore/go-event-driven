@@ -16,7 +16,6 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/migrations"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/relay"
@@ -55,9 +54,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	})
 
 	sqlDB := eventtest.OpenPostgres(t, pgConfig, schemaName)
-	if _, err := migrations.Apply(ctx, sqlDB); err != nil {
-		t.Fatalf("apply migrations: %v", err)
-	}
+	eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_user_projections (
 			aggregate_id TEXT   PRIMARY KEY,
