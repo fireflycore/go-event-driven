@@ -31,7 +31,7 @@ type SubscriptionCapabilities struct {
 
 // SubscriptionDescriptor 描述一条逻辑订阅的稳定职责、事件类型、Handler 模式与能力声明。
 type SubscriptionDescriptor struct {
-	// ConsumerScope 稳定逻辑业务职责 ID，不随实例、durable 名称或发布版本变化。
+	// ConsumerScope 稳定逻辑业务职责 Id，不随实例、durable 名称或发布版本变化。
 	ConsumerScope string
 	// EventType 订阅目标事件类型（须已注册）。
 	EventType string

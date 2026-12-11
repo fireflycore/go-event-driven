@@ -29,8 +29,8 @@ import (
 )
 
 type userSnapshotPayload struct {
-	AppID  string `json:"app_id"`
-	UserID string `json:"user_id"`
+	AppId  string `json:"app_id"`
+	UserId string `json:"user_id"`
 	Status string `json:"status"`
 }
 
@@ -105,7 +105,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		consNC.Close()
 	})
 
-	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppID)
+	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
 	jsPublisher, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
@@ -152,7 +152,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          cfg.Env,
-		ServiceAppID: cfg.ProviderAppID,
+		ServiceAppId: cfg.ProviderAppId,
 	}, reg)
 	if err != nil {
 		t.Fatalf("NewBuilder: %v", err)
@@ -189,16 +189,16 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	}
 
 	// 4. 构造 SNAPSHOT 事务型 Consumer Runner：同事务内按完整聚合键执行版本 CAS 投影。
-	targetAggID := fmt.Sprintf("console:user-%d", time.Now().UnixNano())
+	targetAggId := fmt.Sprintf("console:user-%d", time.Now().UnixNano())
 	var failFirstV12 atomic.Bool
 	failFirstV12.Store(true)
-	v12ID, err := event.NewEventID()
+	v12Id, err := event.NewEventId()
 	if err != nil {
-		t.Fatalf("NewEventID v12: %v", err)
+		t.Fatalf("NewEventId v12: %v", err)
 	}
-	v11ID, err := event.NewEventID()
+	v11Id, err := event.NewEventId()
 	if err != nil {
-		t.Fatalf("NewEventID v11: %v", err)
+		t.Fatalf("NewEventId v11: %v", err)
 	}
 	doneV12 := make(chan struct{})
 	doneV11 := make(chan struct{})
@@ -226,11 +226,11 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 				},
 				AllowedEnv: cfg.Env,
 				Handler: func(txCtx context.Context, env *event.Envelope) error {
-					if env.AggregateID != targetAggID {
+					if env.AggregateId != targetAggId {
 						return nil
 					}
 					// 模拟 v12 首次消费失败：整个本地事务（含 sys_inbox SUCCEEDED）回滚，NAK 延迟重投后成功。
-					if env.EventID == v12ID && failFirstV12.CompareAndSwap(true, false) {
+					if env.EventId == v12Id && failFirstV12.CompareAndSwap(true, false) {
 						return errors.New("simulated transient projection failure")
 					}
 					var body userSnapshotPayload
@@ -253,7 +253,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 						SET status = EXCLUDED.status,
 						    version = EXCLUDED.version
 						WHERE it_user_projections.version < EXCLUDED.version`,
-						env.AggregateID,
+						env.AggregateId,
 						body.Status,
 						ver,
 					).Error
@@ -276,10 +276,10 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		},
 		consumer.WithHooks(consumer.Hooks{
 			OnProcessed: func(_ context.Context, env *event.Envelope, _ consumer.Delivery) {
-				if env.EventID == v12ID {
+				if env.EventId == v12Id {
 					close(doneV12)
 				}
-				if env.EventID == v11ID {
+				if env.EventId == v11Id {
 					close(doneV11)
 				}
 			},
@@ -307,8 +307,8 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 
 	// 5. 先发 v12（首次故意失败回滚重投，再提交成功），再发乱序迟到的 v11（不得倒灌）。
 	v12Payload, _ := json.Marshal(userSnapshotPayload{
-		AppID:  "console",
-		UserID: targetAggID,
+		AppId:  "console",
+		UserId: targetAggId,
 		Status: "disabled_v12",
 	})
 	if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
@@ -316,9 +316,9 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 			txCtx,
 			"it.user.snapshot_updated.v1",
 			v12Payload,
-			outbox.WithEventID(v12ID),
+			outbox.WithEventId(v12Id),
 			outbox.WithTenant("tenant_e2e"),
-			outbox.WithAggregate("app_user", targetAggID, 12),
+			outbox.WithAggregate("app_user", targetAggId, 12),
 		)
 	}); err != nil {
 		t.Fatalf("append v12: %v", err)
@@ -332,8 +332,8 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 
 	// 紧接着发送乱序旧快照 v11：v12 已落库，v11 到达绝不可覆盖 v12。
 	v11Payload, _ := json.Marshal(userSnapshotPayload{
-		AppID:  "console",
-		UserID: targetAggID,
+		AppId:  "console",
+		UserId: targetAggId,
 		Status: "active_v11_stale",
 	})
 	if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
@@ -341,9 +341,9 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 			txCtx,
 			"it.user.snapshot_updated.v1",
 			v11Payload,
-			outbox.WithEventID(v11ID),
+			outbox.WithEventId(v11Id),
 			outbox.WithTenant("tenant_e2e"),
-			outbox.WithAggregate("app_user", targetAggID, 11),
+			outbox.WithAggregate("app_user", targetAggId, 11),
 		)
 	}); err != nil {
 		t.Fatalf("append v11: %v", err)
@@ -359,7 +359,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	var projStatus string
 	var projVer int64
 	if err := sqlDB.QueryRowContext(ctx,
-		`SELECT status, version FROM it_user_projections WHERE aggregate_id = $1`, targetAggID,
+		`SELECT status, version FROM it_user_projections WHERE aggregate_id = $1`, targetAggId,
 	).Scan(&projStatus, &projVer); err != nil {
 		t.Fatalf("query projection: %v", err)
 	}
@@ -373,13 +373,13 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		t.Fatalf("NewTransactionalProcessor: %v", err)
 	}
 	dupEnv := &event.Envelope{
-		EventID:          v12ID,
+		EventId:          v12Id,
 		EventType:        "it.user.snapshot_updated.v1",
 		SpecVersion:      event.SpecVersionV1,
-		SourceAppID:      cfg.ProviderAppID,
-		TenantID:         "tenant_e2e",
+		SourceAppId:      cfg.ProviderAppId,
+		TenantId:         "tenant_e2e",
 		AggregateType:    "app_user",
-		AggregateID:      targetAggID,
+		AggregateId:      targetAggId,
 		AggregateVersion: 12,
 		OccurredAtMs:     time.Now().UTC().UnixMilli(),
 		Payload:          v12Payload,
@@ -394,7 +394,7 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	}
 
 	// 预置一条 EFFECT + PROCESSING 记录，验证 TransactionalProcessor 绝不冒充 SUCCEEDED 跳过（R10）。
-	conflictID, _ := event.NewEventID()
+	conflictId, _ := event.NewEventId()
 	if _, err := sqlDB.ExecContext(ctx, `
 		INSERT INTO sys_inbox (
 			consumer_scope, event_id, handler_mode, status, claim_token, locked_until,
@@ -402,12 +402,12 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		) VALUES (
 			'e2e.user_projection', $1, 'EFFECT', 'PROCESSING', 1, now() + interval '30 seconds',
 			'k1', 'd1', $2, 'smtp.default', 1, 'PAUSE_FOR_VERIFICATION'
-		)`, conflictID, []byte(`{}`),
+		)`, conflictId, []byte(`{}`),
 	); err != nil {
 		t.Fatalf("seed effect conflict row: %v", err)
 	}
 	conflictEnv := *dupEnv
-	conflictEnv.EventID = conflictID
+	conflictEnv.EventId = conflictId
 	if _, err := proc.Process(ctx, &conflictEnv, func(context.Context, *event.Envelope) error { return nil }); !errors.Is(err, inbox.ErrHandlerModeMismatch) {
 		t.Fatalf("expected ErrHandlerModeMismatch on EFFECT conflict, got %v", err)
 	}

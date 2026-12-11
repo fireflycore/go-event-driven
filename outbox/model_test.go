@@ -27,7 +27,7 @@ func TestNewRecordFromPrepared(t *testing.T) {
 
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg)
 	if err != nil {
 		t.Fatalf("NewBuilder failed: %v", err)
@@ -37,7 +37,7 @@ func TestNewRecordFromPrepared(t *testing.T) {
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "a:u1",
+			Id:      "a:u1",
 			Version: math.MaxInt64,
 		},
 	})
@@ -50,7 +50,7 @@ func TestNewRecordFromPrepared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRecordFromPrepared failed: %v", err)
 	}
-	if rec.TableName() != outbox.TableName || rec.ID != prepared.EventID || rec.Subject != prepared.Subject ||
+	if rec.TableName() != outbox.TableName || rec.Id != prepared.EventId || rec.Subject != prepared.Subject ||
 		rec.AggregateVersion != math.MaxInt64 || rec.Status != outbox.StatusPending || !bytes.Equal(rec.EnvelopeBytes, prepared.EnvelopeBytes) {
 		t.Fatalf("unexpected outbox record: %+v", rec)
 	}
@@ -84,15 +84,15 @@ func TestNewRecordRejectsModifiedPreparedSnapshot(t *testing.T) {
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*event.PreparedEvent){
-		"event ID":          func(p *event.PreparedEvent) { p.EventID, _ = event.NewEventID() },
+		"event ID":          func(p *event.PreparedEvent) { p.EventId, _ = event.NewEventId() },
 		"event type":        func(p *event.PreparedEvent) { p.EventType = "sample.user.created.v1" },
-		"aggregate ID":      func(p *event.PreparedEvent) { p.AggregateID = "another-user" },
+		"aggregate ID":      func(p *event.PreparedEvent) { p.AggregateId = "another-user" },
 		"aggregate version": func(p *event.PreparedEvent) { p.AggregateVersion++ },
 		"payload object":    func(p *event.PreparedEvent) { p.Envelope.Payload[0] ^= 1 },
 		"encoded payload": func(p *event.PreparedEvent) {
@@ -108,7 +108,7 @@ func TestNewRecordRejectsModifiedPreparedSnapshot(t *testing.T) {
 				Scope: event.TenantScope("t1"),
 				Aggregate: event.AggregateRef{
 					Type:    "user",
-					ID:      "u1",
+					Id:      "u1",
 					Version: 1,
 				},
 			})

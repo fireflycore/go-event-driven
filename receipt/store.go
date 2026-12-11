@@ -34,10 +34,10 @@ func AppendPendingInTx(txDB *gorm.DB, env *Envelope, targetSubject string, now t
 		now = now.UTC()
 	}
 	rec := &PendingRecord{
-		ReceiptID:      env.ReceiptID,
-		EventID:        env.EventID,
+		ReceiptId:      env.ReceiptId,
+		EventId:        env.EventId,
 		EventType:      env.EventType,
-		SubscriptionID: env.SubscriptionID,
+		SubscriptionId: env.SubscriptionId,
 		ResultRevision: env.ResultRevision,
 		Outcome:        env.Outcome,
 		ResultCode:     env.ResultCode,
@@ -59,14 +59,14 @@ func AppendPendingInTx(txDB *gorm.DB, env *Envelope, targetSubject string, now t
 // OutboxQueue 抽象消费方待发回执的领取与投递状态更新接口。
 type OutboxQueue interface {
 	ClaimPending(ctx context.Context, limit int, lease time.Duration, now time.Time) ([]PendingRecord, error)
-	MarkSent(ctx context.Context, receiptID string, claimToken int64, sentAt time.Time) (bool, error)
-	MarkRetry(ctx context.Context, receiptID string, claimToken int64, nextRetryAt time.Time, lastErr string) (bool, error)
+	MarkSent(ctx context.Context, receiptId string, claimToken int64, sentAt time.Time) (bool, error)
+	MarkRetry(ctx context.Context, receiptId string, claimToken int64, nextRetryAt time.Time, lastErr string) (bool, error)
 }
 
 // ReceiverStore 抽象发布方回执幂等归集接口。
 type ReceiverStore interface {
 	SaveReceived(ctx context.Context, env *Envelope, now time.Time) (updated bool, err error)
-	ListByEventID(ctx context.Context, eventID string) ([]ReceivedRecord, error)
+	ListByEventId(ctx context.Context, eventId string) ([]ReceivedRecord, error)
 }
 
 // PGOutboxQueue 是基于 PostgreSQL sys_event_receipt_outbox 的待发回执队列。
@@ -125,7 +125,7 @@ func (q *PGOutboxQueue) ClaimPending(ctx context.Context, limit int, lease time.
 		var status string
 		var lu sql.NullTime
 		if err := rows.Scan(
-			&rec.ReceiptID, &rec.EventID, &rec.EventType, &rec.SubscriptionID, &rec.ResultRevision,
+			&rec.ReceiptId, &rec.EventId, &rec.EventType, &rec.SubscriptionId, &rec.ResultRevision,
 			&outcome, &rec.ResultCode, &rec.ResultSummary, &rec.ResultRef,
 			&rec.SourceService, &rec.TargetSubject, &rec.PayloadBytes,
 			&status, &rec.ClaimToken, &rec.RetryCount, &rec.NextRetryAt, &lu, &rec.LastError, &rec.CreatedAt,
@@ -143,7 +143,7 @@ func (q *PGOutboxQueue) ClaimPending(ctx context.Context, limit int, lease time.
 	return out, rows.Err()
 }
 
-func (q *PGOutboxQueue) MarkSent(ctx context.Context, receiptID string, claimToken int64, sentAt time.Time) (bool, error) {
+func (q *PGOutboxQueue) MarkSent(ctx context.Context, receiptId string, claimToken int64, sentAt time.Time) (bool, error) {
 	res, err := q.db.ExecContext(ctx, `
 		UPDATE sys_event_receipt_outbox
 		SET status = 'SENT',
@@ -153,7 +153,7 @@ func (q *PGOutboxQueue) MarkSent(ctx context.Context, receiptID string, claimTok
 		WHERE receipt_id = $1
 		  AND status = 'SENDING'
 		  AND claim_token = $2
-	`, receiptID, claimToken, sentAt.UTC())
+	`, receiptId, claimToken, sentAt.UTC())
 	if err != nil {
 		return false, fmt.Errorf("receipt: mark sent: %w", err)
 	}
@@ -161,7 +161,7 @@ func (q *PGOutboxQueue) MarkSent(ctx context.Context, receiptID string, claimTok
 	return n > 0, err
 }
 
-func (q *PGOutboxQueue) MarkRetry(ctx context.Context, receiptID string, claimToken int64, nextRetryAt time.Time, lastErr string) (bool, error) {
+func (q *PGOutboxQueue) MarkRetry(ctx context.Context, receiptId string, claimToken int64, nextRetryAt time.Time, lastErr string) (bool, error) {
 	res, err := q.db.ExecContext(ctx, `
 		UPDATE sys_event_receipt_outbox
 		SET status = 'PENDING',
@@ -172,7 +172,7 @@ func (q *PGOutboxQueue) MarkRetry(ctx context.Context, receiptID string, claimTo
 		WHERE receipt_id = $1
 		  AND status = 'SENDING'
 		  AND claim_token = $2
-	`, receiptID, claimToken, nextRetryAt.UTC(), lastErr)
+	`, receiptId, claimToken, nextRetryAt.UTC(), lastErr)
 	if err != nil {
 		return false, fmt.Errorf("receipt: mark retry: %w", err)
 	}
@@ -223,7 +223,7 @@ func (s *PGReceiverStore) SaveReceived(ctx context.Context, env *Envelope, now t
 		    updated_at        = EXCLUDED.updated_at
 		WHERE sys_event_receipt_received.result_revision < EXCLUDED.result_revision
 	`,
-		env.ReceiptID, env.EventID, env.EventType, env.SubscriptionID, env.ResultRevision,
+		env.ReceiptId, env.EventId, env.EventType, env.SubscriptionId, env.ResultRevision,
 		string(env.Outcome), env.ResultCode, env.Summary, env.ResultRef,
 		env.ExecutorService, env.ExecutorInstance, env.ExecutorRegion,
 		occurredAt, now,
@@ -235,8 +235,8 @@ func (s *PGReceiverStore) SaveReceived(ctx context.Context, env *Envelope, now t
 	return n > 0, err
 }
 
-func (s *PGReceiverStore) ListByEventID(ctx context.Context, eventID string) ([]ReceivedRecord, error) {
-	if err := event.ValidateEventID(eventID); err != nil {
+func (s *PGReceiverStore) ListByEventId(ctx context.Context, eventId string) ([]ReceivedRecord, error) {
+	if err := event.ValidateEventId(eventId); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
@@ -247,9 +247,9 @@ func (s *PGReceiverStore) ListByEventID(ctx context.Context, eventID string) ([]
 		FROM sys_event_receipt_received
 		WHERE event_id = $1
 		ORDER BY received_at ASC, consumer_scope ASC
-	`, eventID)
+	`, eventId)
 	if err != nil {
-		return nil, fmt.Errorf("receipt: list received for %s: %w", eventID, err)
+		return nil, fmt.Errorf("receipt: list received for %s: %w", eventId, err)
 	}
 	defer rows.Close()
 
@@ -258,7 +258,7 @@ func (s *PGReceiverStore) ListByEventID(ctx context.Context, eventID string) ([]
 		var rec ReceivedRecord
 		var outcome string
 		if err := rows.Scan(
-			&rec.ReceiptID, &rec.EventID, &rec.EventType, &rec.SubscriptionID, &rec.ResultRevision,
+			&rec.ReceiptId, &rec.EventId, &rec.EventType, &rec.SubscriptionId, &rec.ResultRevision,
 			&outcome, &rec.ResultCode, &rec.ResultSummary, &rec.ResultRef,
 			&rec.ExecutorService, &rec.ExecutorInstance, &rec.ExecutorRegion,
 			&rec.OccurredAt, &rec.ReceivedAt, &rec.UpdatedAt,

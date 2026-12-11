@@ -65,7 +65,7 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if err := transaction.Exec("INSERT INTO application_projection(id,event_type,version) VALUES(?,?,?)", envelope.AggregateID, envelope.EventType, envelope.AggregateVersion).Error; err != nil {
+			if err := transaction.Exec("INSERT INTO application_projection(id,event_type,version) VALUES(?,?,?)", envelope.AggregateId, envelope.EventType, envelope.AggregateVersion).Error; err != nil {
 				return err
 			}
 			calls.Add(1)
@@ -95,7 +95,7 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 			},
 		},
 	}, &app.Config{
-		Id:  nats.ProviderAppID,
+		Id:  nats.ProviderAppId,
 		Env: nats.Env,
 	}, manager, catalog, nil)
 	if err != nil {

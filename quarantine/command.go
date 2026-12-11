@@ -15,19 +15,19 @@ import (
 type RedriveRequest struct {
 	// TargetConsumerScope 显式指定已补齐 Handler 的目标职责；空值沿用原职责。
 	TargetConsumerScope   string
-	QuarantineID          string
+	QuarantineId          string
 	CommandIdempotencyKey string
 	ExpectedClaimToken    int64
-	ActorUserID           string
+	ActorUserId           string
 	Reason                string
 }
 
 // AuditResolveRequest 描述明确人工审计处置终结隔离记录的受控命令输入。
 type AuditResolveRequest struct {
-	QuarantineID          string
+	QuarantineId          string
 	CommandIdempotencyKey string
 	ExpectedClaimToken    int64
-	ActorUserID           string
+	ActorUserId           string
 	Reason                string
 }
 
@@ -37,11 +37,11 @@ type AuditResolveRequest struct {
 func (s *PGStore) RequestRedrive(ctx context.Context, req RedriveRequest) (CommandRecord, error) {
 	return s.executeControlCommand(
 		ctx,
-		req.QuarantineID,
+		req.QuarantineId,
 		req.CommandIdempotencyKey,
 		CommandActionRedrive,
 		req.ExpectedClaimToken,
-		req.ActorUserID,
+		req.ActorUserId,
 		req.Reason,
 		req.TargetConsumerScope,
 	)
@@ -52,11 +52,11 @@ func (s *PGStore) RequestRedrive(ctx context.Context, req RedriveRequest) (Comma
 func (s *PGStore) MarkResolvedByAudit(ctx context.Context, req AuditResolveRequest) (CommandRecord, error) {
 	return s.executeControlCommand(
 		ctx,
-		req.QuarantineID,
+		req.QuarantineId,
 		req.CommandIdempotencyKey,
 		CommandActionMarkResolved,
 		req.ExpectedClaimToken,
-		req.ActorUserID,
+		req.ActorUserId,
 		req.Reason,
 		"",
 	)
@@ -64,11 +64,11 @@ func (s *PGStore) MarkResolvedByAudit(ctx context.Context, req AuditResolveReque
 
 func (s *PGStore) executeControlCommand(
 	ctx context.Context,
-	quarantineID string,
+	quarantineId string,
 	idempotencyKey string,
 	action CommandAction,
 	expectedClaimToken int64,
-	actorUserID string,
+	actorUserId string,
 	reason string,
 	targetConsumerScope string,
 ) (CommandRecord, error) {
@@ -78,9 +78,9 @@ func (s *PGStore) executeControlCommand(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(quarantineID) == "" ||
+	if strings.TrimSpace(quarantineId) == "" ||
 		strings.TrimSpace(idempotencyKey) == "" ||
-		strings.TrimSpace(actorUserID) == "" ||
+		strings.TrimSpace(actorUserId) == "" ||
 		strings.TrimSpace(reason) == "" ||
 		expectedClaimToken < 0 {
 		return CommandRecord{}, fmt.Errorf("%w: quarantine_id, command_idempotency_key, actor_user_id, reason and expected_claim_token>=0 are required", ErrInvalidInput)
@@ -100,7 +100,7 @@ func (s *PGStore) executeControlCommand(
 		return CommandRecord{}, fmt.Errorf("quarantine: lock command key: %w", err)
 	}
 	var intakeScope, reasonCode string
-	if err := tx.QueryRowContext(ctx, `SELECT consumer_scope, reason_code FROM sys_event_quarantine WHERE id = $1 FOR UPDATE`, quarantineID).Scan(&intakeScope, &reasonCode); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT consumer_scope, reason_code FROM sys_event_quarantine WHERE id = $1 FOR UPDATE`, quarantineId).Scan(&intakeScope, &reasonCode); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return CommandRecord{}, ErrNotFound
 		}
@@ -123,14 +123,14 @@ func (s *PGStore) executeControlCommand(
 		return CommandRecord{}, err
 	}
 	if found {
-		if existing.QuarantineID != quarantineID ||
+		if existing.QuarantineId != quarantineId ||
 			existing.Action != action ||
-			existing.ActorUserID != actorUserID ||
+			existing.ActorUserId != actorUserId ||
 			existing.Reason != reason ||
 			existing.ExpectedClaimToken != expectedClaimToken ||
 			existing.TargetConsumerScope != targetConsumerScope {
 			return CommandRecord{}, fmt.Errorf("%w: key=%q already used for quarantine_id=%s action=%s",
-				ErrCommandConflict, idempotencyKey, existing.QuarantineID, existing.Action)
+				ErrCommandConflict, idempotencyKey, existing.QuarantineId, existing.Action)
 		}
 		if err := tx.Commit(); err != nil {
 			return CommandRecord{}, fmt.Errorf("quarantine: commit idempotent command lookup: %w", err)
@@ -139,7 +139,7 @@ func (s *PGStore) executeControlCommand(
 	}
 
 	// 2. 核验目标隔离记录存在并执行状态/token CAS。
-	cmdID, err := event.NewEventID()
+	cmdId, err := event.NewEventId()
 	if err != nil {
 		return CommandRecord{}, err
 	}
@@ -161,8 +161,8 @@ func (s *PGStore) executeControlCommand(
 			  AND status = 'QUARANTINED'
 			  AND claim_token = $4`,
 			now,
-			cmdID,
-			quarantineID,
+			cmdId,
+			quarantineId,
 			expectedClaimToken,
 			targetConsumerScope,
 		)
@@ -182,8 +182,8 @@ func (s *PGStore) executeControlCommand(
 			  AND status = 'QUARANTINED'
 			  AND claim_token = $4`,
 			now,
-			cmdID,
-			quarantineID,
+			cmdId,
+			quarantineId,
 			expectedClaimToken,
 		)
 	}
@@ -196,12 +196,12 @@ func (s *PGStore) executeControlCommand(
 	}
 	if affected == 0 {
 		var exists bool
-		_ = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sys_event_quarantine WHERE id = $1)`, quarantineID).Scan(&exists)
+		_ = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sys_event_quarantine WHERE id = $1)`, quarantineId).Scan(&exists)
 		if !exists {
 			return CommandRecord{}, ErrNotFound
 		}
 		return CommandRecord{}, fmt.Errorf("%w: quarantine_id=%s expected status=QUARANTINED claim_token=%d",
-			ErrCommandCASConflict, quarantineID, expectedClaimToken)
+			ErrCommandCASConflict, quarantineId, expectedClaimToken)
 	}
 
 	// 3. 同事务写入不可变审计命令记录。
@@ -221,12 +221,12 @@ func (s *PGStore) executeControlCommand(
 			completed_at,
 			target_consumer_scope
 		) VALUES ($1,$2,$3,$4,'QUARANTINED',$5,$6,$7,$8,'',$9,$10,$11)`,
-		cmdID,
-		quarantineID,
+		cmdId,
+		quarantineId,
 		idempotencyKey,
 		string(action),
 		expectedClaimToken,
-		actorUserID,
+		actorUserId,
 		reason,
 		string(execStatus),
 		now,
@@ -241,14 +241,14 @@ func (s *PGStore) executeControlCommand(
 	}
 
 	return CommandRecord{
-		ID:                    cmdID,
-		QuarantineID:          quarantineID,
+		Id:                    cmdId,
+		QuarantineId:          quarantineId,
 		CommandIdempotencyKey: idempotencyKey,
 		TargetConsumerScope:   targetConsumerScope,
 		Action:                action,
 		ExpectedStatus:        StatusQuarantined,
 		ExpectedClaimToken:    expectedClaimToken,
-		ActorUserID:           actorUserID,
+		ActorUserId:           actorUserId,
 		Reason:                reason,
 		ExecutionStatus:       execStatus,
 		CreatedAt:             now,
@@ -278,13 +278,13 @@ func findCommandByKeyTx(ctx context.Context, tx *sql.Tx, key string) (CommandRec
 		WHERE command_idempotency_key = $1`,
 		key,
 	).Scan(
-		&rec.ID,
-		&rec.QuarantineID,
+		&rec.Id,
+		&rec.QuarantineId,
 		&rec.CommandIdempotencyKey,
 		&action,
 		&expStatus,
 		&rec.ExpectedClaimToken,
-		&rec.ActorUserID,
+		&rec.ActorUserId,
 		&rec.Reason,
 		&execStatus,
 		&rec.ExecutionDetail,

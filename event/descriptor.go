@@ -143,7 +143,7 @@ func (d EventDescriptor) ValidateAggregate(ref AggregateRef) error {
 	if d.AggregateType != "" && ref.Type != d.AggregateType {
 		return fmt.Errorf("%w: expected aggregate_type %q, got %q", ErrInvalidAggregate, d.AggregateType, ref.Type)
 	}
-	if strings.TrimSpace(ref.ID) == "" || strings.ContainsAny(ref.ID, " \t\r\n") {
+	if strings.TrimSpace(ref.Id) == "" || strings.ContainsAny(ref.Id, " \t\r\n") {
 		return fmt.Errorf("%w: aggregate_id is required without whitespace", ErrInvalidAggregate)
 	}
 	if d.MinAggregateKeyParts > 1 {
@@ -151,14 +151,14 @@ func (d EventDescriptor) ValidateAggregate(ref AggregateRef) error {
 		if sep == "" {
 			sep = ":"
 		}
-		parts := strings.Split(ref.ID, sep)
+		parts := strings.Split(ref.Id, sep)
 		if len(parts) < d.MinAggregateKeyParts {
 			return fmt.Errorf("%w: aggregate_id %q requires at least %d dimensions separated by %q",
-				ErrInvalidAggregate, ref.ID, d.MinAggregateKeyParts, sep)
+				ErrInvalidAggregate, ref.Id, d.MinAggregateKeyParts, sep)
 		}
 		for _, part := range parts {
 			if strings.TrimSpace(part) == "" {
-				return fmt.Errorf("%w: aggregate_id %q contains empty dimension segment", ErrInvalidAggregate, ref.ID)
+				return fmt.Errorf("%w: aggregate_id %q contains empty dimension segment", ErrInvalidAggregate, ref.Id)
 			}
 		}
 	}

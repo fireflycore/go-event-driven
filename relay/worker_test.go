@@ -42,7 +42,7 @@ func (q *memRelayQueue) addPending(id, subject string, body []byte, nextRetryAt 
 	defer q.mu.Unlock()
 	q.records[id] = &memQueueRecord{
 		rec: outbox.ClaimedRecord{
-			ID:            id,
+			Id:            id,
 			Subject:       subject,
 			EventType:     "lhdht.user.disabled.v1",
 			EnvelopeBytes: append([]byte(nil), body...),
@@ -216,25 +216,25 @@ func TestWorkerWakeupDeliveryRetryDeadAndPurge(t *testing.T) {
 	q := newMemRelayQueue(nowFn)
 	wakeup := outbox.NewWakeupSignal()
 
-	var publishedIDs []string
+	var publishedIds []string
 	var pubMu sync.Mutex
 	publishedCh := make(chan string, 4)
 
 	var failOnce atomic.Bool
 	failOnce.Store(true)
-	alwaysFailID := "id-dead"
+	alwaysFailId := "id-dead"
 
 	pub := relay.PublisherFunc(func(_ context.Context, msg relay.Message) error {
-		if msg.EventID == alwaysFailID {
+		if msg.EventId == alwaysFailId {
 			return errors.New("stream full DiscardNew")
 		}
-		if msg.EventID == "id-retry" && failOnce.CompareAndSwap(true, false) {
+		if msg.EventId == "id-retry" && failOnce.CompareAndSwap(true, false) {
 			return errors.New("transient network error")
 		}
 		pubMu.Lock()
-		publishedIDs = append(publishedIDs, msg.EventID)
+		publishedIds = append(publishedIds, msg.EventId)
 		pubMu.Unlock()
-		publishedCh <- msg.EventID
+		publishedCh <- msg.EventId
 		return nil
 	})
 
@@ -284,9 +284,9 @@ func TestWorkerWakeupDeliveryRetryDeadAndPurge(t *testing.T) {
 	wakeup.Notify()
 
 	select {
-	case gotID := <-publishedCh:
-		if gotID != "id-ok" {
-			t.Fatalf("expected id-ok, got %s", gotID)
+	case gotId := <-publishedCh:
+		if gotId != "id-ok" {
+			t.Fatalf("expected id-ok, got %s", gotId)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for wakeup-driven publish")
@@ -298,7 +298,7 @@ func TestWorkerWakeupDeliveryRetryDeadAndPurge(t *testing.T) {
 
 	// 验证退避重试（失败 1 次后到期重试成功）和超限转 DEAD。
 	q.addPending("id-retry", "evt.it_m1.firefly_it.user.disabled.v1.t1", []byte("retry"), nowFn())
-	q.addPending(alwaysFailID, "evt.it_m1.firefly_it.user.disabled.v1.t1", []byte("dead"), nowFn())
+	q.addPending(alwaysFailId, "evt.it_m1.firefly_it.user.disabled.v1.t1", []byte("dead"), nowFn())
 
 	if _, err := worker.ProcessOnce(context.Background()); err != nil {
 		t.Fatalf("ProcessOnce #1 failed: %v", err)
@@ -316,7 +316,7 @@ func TestWorkerWakeupDeliveryRetryDeadAndPurge(t *testing.T) {
 
 	q.mu.Lock()
 	retryStatus := q.records["id-retry"].status
-	deadStatus := q.records[alwaysFailID].status
+	deadStatus := q.records[alwaysFailId].status
 	q.mu.Unlock()
 	if retryStatus != outbox.StatusSent {
 		t.Fatalf("expected id-retry SENT, got %s", retryStatus)
@@ -338,7 +338,7 @@ func TestWorkerWakeupDeliveryRetryDeadAndPurge(t *testing.T) {
 		t.Fatalf("expected 2 SENT records purged, got %d", deleted)
 	}
 	q.mu.Lock()
-	_, deadStillExists := q.records[alwaysFailID]
+	_, deadStillExists := q.records[alwaysFailId]
 	q.mu.Unlock()
 	if !deadStillExists {
 		t.Fatal("PurgeOnce must never delete DEAD records")

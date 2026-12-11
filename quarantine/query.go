@@ -16,8 +16,8 @@ type ListFilter struct {
 	Offset        int
 }
 
-// GetByID 按隔离记录 ID 查询详情。
-func (s *PGStore) GetByID(ctx context.Context, id string) (Record, error) {
+// GetById 按隔离记录 Id 查询详情。
+func (s *PGStore) GetById(ctx context.Context, id string) (Record, error) {
 	if s == nil || s.db == nil {
 		return Record{}, ErrNilSQLDB
 	}
@@ -97,7 +97,7 @@ func (s *PGStore) List(ctx context.Context, filter ListFilter) ([]Record, error)
 }
 
 // ListCommands 查询指定隔离记录的不可变受控恢复命令审计流水。
-func (s *PGStore) ListCommands(ctx context.Context, quarantineID string) ([]CommandRecord, error) {
+func (s *PGStore) ListCommands(ctx context.Context, quarantineId string) ([]CommandRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, ErrNilSQLDB
 	}
@@ -122,7 +122,7 @@ func (s *PGStore) ListCommands(ctx context.Context, quarantineID string) ([]Comm
 		FROM sys_event_quarantine_command
 		WHERE quarantine_id = $1
 		ORDER BY created_at DESC, id DESC`,
-		quarantineID,
+		quarantineId,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("quarantine: list commands: %w", err)
@@ -135,13 +135,13 @@ func (s *PGStore) ListCommands(ctx context.Context, quarantineID string) ([]Comm
 		var action, expStatus, execStatus string
 		var completedAt sql.NullTime
 		if err := rows.Scan(
-			&rec.ID,
-			&rec.QuarantineID,
+			&rec.Id,
+			&rec.QuarantineId,
 			&rec.CommandIdempotencyKey,
 			&action,
 			&expStatus,
 			&rec.ExpectedClaimToken,
-			&rec.ActorUserID,
+			&rec.ActorUserId,
 			&rec.Reason,
 			&execStatus,
 			&rec.ExecutionDetail,

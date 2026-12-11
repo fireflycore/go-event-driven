@@ -67,15 +67,15 @@ func (m *memOutboxQueue) MarkRetry(_ context.Context, id string, token int64, ne
 type flakyPublisher struct {
 	mu       sync.Mutex
 	failLeft int
-	sentIDs  []string
+	sentIds  []string
 	sentData [][]byte
 	subjects []string
 }
 
-func (p *flakyPublisher) Publish(_ context.Context, subject, msgID string, data []byte) error {
+func (p *flakyPublisher) Publish(_ context.Context, subject, msgId string, data []byte) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.sentIDs = append(p.sentIDs, msgID)
+	p.sentIds = append(p.sentIds, msgId)
 	p.subjects = append(p.subjects, subject)
 	p.sentData = append(p.sentData, append([]byte(nil), data...))
 	if p.failLeft > 0 {
@@ -93,17 +93,17 @@ type memReceiverStore struct {
 func (s *memReceiverStore) SaveReceived(_ context.Context, env *receipt.Envelope, now time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := env.EventID + "|" + env.SubscriptionID
+	key := env.EventId + "|" + env.SubscriptionId
 	if existing, ok := s.rows[key]; ok {
 		if env.ResultRevision <= existing.ResultRevision {
 			return false, nil
 		}
 	}
 	s.rows[key] = receipt.ReceivedRecord{
-		ReceiptID:      env.ReceiptID,
-		EventID:        env.EventID,
+		ReceiptId:      env.ReceiptId,
+		EventId:        env.EventId,
 		EventType:      env.EventType,
-		SubscriptionID: env.SubscriptionID,
+		SubscriptionId: env.SubscriptionId,
 		ResultRevision: env.ResultRevision,
 		Outcome:        env.Outcome,
 		ResultCode:     env.ResultCode,
@@ -116,12 +116,12 @@ func (s *memReceiverStore) SaveReceived(_ context.Context, env *receipt.Envelope
 	return true, nil
 }
 
-func (s *memReceiverStore) ListByEventID(_ context.Context, eventID string) ([]receipt.ReceivedRecord, error) {
+func (s *memReceiverStore) ListByEventId(_ context.Context, eventId string) ([]receipt.ReceivedRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []receipt.ReceivedRecord
 	for _, r := range s.rows {
-		if r.EventID == eventID {
+		if r.EventId == eventId {
 			out = append(out, r)
 		}
 	}
@@ -150,9 +150,9 @@ func (emptySource) Fetch(context.Context, int, time.Duration) ([]receipt.Deliver
 }
 
 func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
-	evID, _ := event.NewEventID()
-	r1ID, _ := event.NewEventID()
-	r2ID, _ := event.NewEventID()
+	evId, _ := event.NewEventId()
+	r1Id, _ := event.NewEventId()
+	r2Id, _ := event.NewEventId()
 	subj, err := receipt.BuildSubject("dev", "order_svc")
 	if err != nil {
 		t.Fatal(err)
@@ -162,10 +162,10 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	}
 
 	envRev2 := &receipt.Envelope{
-		ReceiptID:        r2ID,
-		EventID:          evID,
+		ReceiptId:        r2Id,
+		EventId:          evId,
 		EventType:        "demo.order.created.v1",
-		SubscriptionID:   "billing.charge",
+		SubscriptionId:   "billing.charge",
 		ResultRevision:   2,
 		Outcome:          event.OutcomeSucceeded,
 		ResultCode:       "CHARGED",
@@ -185,11 +185,11 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	// 1. Relay retries with identical receipt_id after PubAck loss.
 	queue := &memOutboxQueue{
 		records: map[string]*receipt.PendingRecord{
-			r2ID: {
-				ReceiptID:      r2ID,
-				EventID:        evID,
+			r2Id: {
+				ReceiptId:      r2Id,
+				EventId:        evId,
 				EventType:      envRev2.EventType,
-				SubscriptionID: envRev2.SubscriptionID,
+				SubscriptionId: envRev2.SubscriptionId,
 				ResultRevision: 2,
 				Outcome:        event.OutcomeSucceeded,
 				SourceService:  "order_svc",
@@ -211,18 +211,18 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	if n, err := relayWorker.RunOnce(context.Background()); err != nil || n != 1 {
 		t.Fatalf("first run: n=%d err=%v", n, err)
 	}
-	if queue.records[r2ID].Status != receipt.OutboxStatusPending || queue.records[r2ID].RetryCount != 1 {
-		t.Fatalf("expected pending retry after PubAck loss: %+v", queue.records[r2ID])
+	if queue.records[r2Id].Status != receipt.OutboxStatusPending || queue.records[r2Id].RetryCount != 1 {
+		t.Fatalf("expected pending retry after PubAck loss: %+v", queue.records[r2Id])
 	}
 	time.Sleep(time.Millisecond)
 	if n, err := relayWorker.RunOnce(context.Background()); err != nil || n != 1 {
 		t.Fatalf("second run: n=%d err=%v", n, err)
 	}
-	if queue.records[r2ID].Status != receipt.OutboxStatusSent {
-		t.Fatalf("expected SENT after retry: %+v", queue.records[r2ID])
+	if queue.records[r2Id].Status != receipt.OutboxStatusSent {
+		t.Fatalf("expected SENT after retry: %+v", queue.records[r2Id])
 	}
-	if len(pub.sentIDs) != 2 || pub.sentIDs[0] != r2ID || pub.sentIDs[1] != r2ID {
-		t.Fatalf("retry must preserve original receipt_id: %v", pub.sentIDs)
+	if len(pub.sentIds) != 2 || pub.sentIds[0] != r2Id || pub.sentIds[1] != r2Id {
+		t.Fatalf("retry must preserve original receipt_id: %v", pub.sentIds)
 	}
 
 	// 2. Receiver deduplicates redeliveries and rejects stale older revision from overwriting newer revision.
@@ -262,10 +262,10 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 
 	// Late older rev 1 (REJECTED) arrives -> must NOT overwrite rev 2 (SUCCEEDED)!
 	envRev1 := &receipt.Envelope{
-		ReceiptID:      r1ID,
-		EventID:        evID,
+		ReceiptId:      r1Id,
+		EventId:        evId,
 		EventType:      envRev2.EventType,
-		SubscriptionID: envRev2.SubscriptionID,
+		SubscriptionId: envRev2.SubscriptionId,
 		ResultRevision: 1,
 		Outcome:        event.OutcomeRejected,
 		ResultCode:     "OLD_REJECT",
@@ -280,7 +280,7 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	if err := receiver.ProcessDelivery(context.Background(), d3); err != nil {
 		t.Fatalf("late rev 1 delivery failed: %v", err)
 	}
-	list, _ := store.ListByEventID(context.Background(), evID)
+	list, _ := store.ListByEventId(context.Background(), evId)
 	if len(list) != 1 || list[0].ResultRevision != 2 || list[0].Outcome != event.OutcomeSucceeded {
 		t.Fatalf("late rev 1 must not overwrite rev 2: %+v", list)
 	}

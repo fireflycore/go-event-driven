@@ -17,7 +17,7 @@ func applicationPublisherPrecheck(publisher *natsjs.Publisher, identity event.Pr
 			return err
 		}
 		for _, descriptor := range publications {
-			if err := requireSubjectCoverage(info.Config.Subjects, identity.Env, identity.ServiceAppID, descriptor); err != nil {
+			if err := requireSubjectCoverage(info.Config.Subjects, identity.Env, identity.ServiceAppId, descriptor); err != nil {
 				return err
 			}
 		}

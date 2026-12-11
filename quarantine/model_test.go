@@ -9,9 +9,9 @@ import (
 )
 
 func TestRecoveryKeys(t *testing.T) {
-	id, err := event.NewEventID()
+	id, err := event.NewEventId()
 	if err != nil {
-		t.Fatalf("NewEventID failed: %v", err)
+		t.Fatalf("NewEventId failed: %v", err)
 	}
 	key, err := quarantine.EventRecoveryKey(id)
 	if err != nil {
@@ -20,8 +20,8 @@ func TestRecoveryKeys(t *testing.T) {
 	if key != "event:"+id {
 		t.Fatalf("got %q, want %q", key, "event:"+id)
 	}
-	if _, err := quarantine.EventRecoveryKey("bad-id"); !errors.Is(err, event.ErrInvalidEventID) {
-		t.Fatalf("expected ErrInvalidEventID, got %v", err)
+	if _, err := quarantine.EventRecoveryKey("bad-id"); !errors.Is(err, event.ErrInvalidEventId) {
+		t.Fatalf("expected ErrInvalidEventId, got %v", err)
 	}
 
 	originKey, err := quarantine.OriginRecoveryKey("it_m1:FF_IT_M1_EVENTS:1:42")

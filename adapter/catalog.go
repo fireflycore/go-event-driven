@@ -74,27 +74,27 @@ func DeclarePublish(descriptor event.EventDescriptor) Declaration {
 }
 
 // Subscribe 将普通事件绑定到应用逻辑订阅方法；同组复用一个 durable Consumer，
-// subscriptionID（scope）仅表达逻辑职责，不包含实例 ID、部署版本或默认地区副本 ID。
-func Subscribe(group, subscriptionID string, descriptor event.EventDescriptor, handler inbox.TransactionalHandler) Declaration {
+// subscriptionId（scope）仅表达逻辑职责，不包含实例 Id、部署版本或默认地区副本 Id。
+func Subscribe(group, subscriptionId string, descriptor event.EventDescriptor, handler inbox.TransactionalHandler) Declaration {
 	return func(c *Catalog) error {
 		if handler == nil {
-			return fmt.Errorf("%w: nil handler for subscription %q", ErrInvalidConfig, subscriptionID)
+			return fmt.Errorf("%w: nil handler for subscription %q", ErrInvalidConfig, subscriptionId)
 		}
-		wrapped, err := WrapTransactionalHandler(subscriptionID, handler)
+		wrapped, err := WrapTransactionalHandler(subscriptionId, handler)
 		if err != nil {
 			return err
 		}
-		return c.addSubscription(group, subscriptionID, descriptor, wrapped, nil, event.SubscriptionCapabilities{
+		return c.addSubscription(group, subscriptionId, descriptor, wrapped, nil, event.SubscriptionCapabilities{
 			MaxDeliver: -1,
 		})
 	}
 }
 
 // SubscribeResult 将事件绑定到返回结构化 HandlerResult（成功/任务已受理/确定拒绝）的应用回调。
-func SubscribeResult(group, subscriptionID string, descriptor event.EventDescriptor, handler inbox.ResultHandler, caps ...event.SubscriptionCapabilities) Declaration {
+func SubscribeResult(group, subscriptionId string, descriptor event.EventDescriptor, handler inbox.ResultHandler, caps ...event.SubscriptionCapabilities) Declaration {
 	return func(c *Catalog) error {
 		if handler == nil {
-			return fmt.Errorf("%w: nil result handler for subscription %q", ErrInvalidConfig, subscriptionID)
+			return fmt.Errorf("%w: nil result handler for subscription %q", ErrInvalidConfig, subscriptionId)
 		}
 		capability := event.SubscriptionCapabilities{MaxDeliver: -1}
 		if len(caps) > 0 {
@@ -103,11 +103,11 @@ func SubscribeResult(group, subscriptionID string, descriptor event.EventDescrip
 				capability.MaxDeliver = -1
 			}
 		}
-		wrapped, err := WrapResultHandler(subscriptionID, handler)
+		wrapped, err := WrapResultHandler(subscriptionId, handler)
 		if err != nil {
 			return err
 		}
-		return c.addSubscription(group, subscriptionID, descriptor, nil, wrapped, capability)
+		return c.addSubscription(group, subscriptionId, descriptor, nil, wrapped, capability)
 	}
 }
 
@@ -129,7 +129,7 @@ func ObserveResults(observer receipt.Observer) Declaration {
 }
 
 func (c *Catalog) addSubscription(
-	group, subscriptionID string,
+	group, subscriptionId string,
 	descriptor event.EventDescriptor,
 	handler inbox.TransactionalHandler,
 	resultHandler inbox.ResultHandler,
@@ -141,7 +141,7 @@ func (c *Catalog) addSubscription(
 	if err := c.register(descriptor); err != nil {
 		return err
 	}
-	if err := c.ensureScopeUniqueAcrossGroups(group, subscriptionID); err != nil {
+	if err := c.ensureScopeUniqueAcrossGroups(group, subscriptionId); err != nil {
 		return err
 	}
 	for _, sub := range c.groups[group] {
@@ -151,7 +151,7 @@ func (c *Catalog) addSubscription(
 	}
 	c.groups[group] = append(c.groups[group], subscription{
 		descriptor:    descriptor,
-		scope:         subscriptionID,
+		scope:         subscriptionId,
 		handler:       handler,
 		resultHandler: resultHandler,
 		capabilities:  caps,

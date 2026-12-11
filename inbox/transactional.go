@@ -17,7 +17,7 @@ var (
 	// ErrNilTxExecutor 表示创建事务 Inbox 处理器时未提供有效的 gormx/tx 执行器。
 	ErrNilTxExecutor = errors.New("inbox: nil tx executor")
 
-	// ErrInvalidConsumerScope 表示逻辑消费职责 ID 缺失或包含空白字符。
+	// ErrInvalidConsumerScope 表示逻辑消费职责 Id 缺失或包含空白字符。
 	ErrInvalidConsumerScope = errors.New("inbox: invalid consumer_scope")
 
 	// ErrNilHandler 表示未提供业务事务处理函数。
@@ -151,7 +151,7 @@ type TransactionalProcessor struct {
 	attempts *AttemptTracker
 }
 
-// NewTransactionalProcessor 创建绑定稳定逻辑职责 ID（consumer_scope）的事务型 Inbox 处理器。
+// NewTransactionalProcessor 创建绑定稳定逻辑职责 Id（consumer_scope）的事务型 Inbox 处理器。
 func NewTransactionalProcessor(
 	txMgr TxExecutor,
 	consumerScope string,
@@ -183,7 +183,7 @@ func NewTransactionalProcessor(
 	return p, nil
 }
 
-// ConsumerScope 返回本处理器绑定的稳定逻辑业务职责 ID。
+// ConsumerScope 返回本处理器绑定的稳定逻辑业务职责 Id。
 func (p *TransactionalProcessor) ConsumerScope() string {
 	if p == nil {
 		return ""
@@ -253,7 +253,7 @@ func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelop
 	if err := event.ValidateEnvelope(env); err != nil {
 		return result, err
 	}
-	claim, err := p.attempts.ClaimExecution(ctx, p.consumerScope, env.EventID, env.EventType, p.lease, redrive)
+	claim, err := p.attempts.ClaimExecution(ctx, p.consumerScope, env.EventId, env.EventType, p.lease, redrive)
 	if err != nil {
 		return result, err
 	}
@@ -292,7 +292,7 @@ func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelop
 		if err != nil {
 			return err
 		}
-		rec, err := lockExecution(db, p.consumerScope, env.EventID)
+		rec, err := lockExecution(db, p.consumerScope, env.EventId)
 		if err != nil {
 			return err
 		}
@@ -330,7 +330,7 @@ func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelop
 			ClaimToken:     claim.Token,
 		}
 		res := db.Model(&Record{}).Where("consumer_scope = ? AND event_id = ? AND claim_token = ? AND status = ?",
-			p.consumerScope, env.EventID, claim.Token, string(StatusProcessing)).Updates(map[string]any{
+			p.consumerScope, env.EventId, claim.Token, string(StatusProcessing)).Updates(map[string]any{
 			"status":          string(status),
 			"result_revision": result.ResultRevision,
 			"result_code":     result.ResultCode,
@@ -370,7 +370,7 @@ func (p *TransactionalProcessor) RecordQuarantinedInTx(ctx context.Context, env 
 		return err
 	}
 	now := p.now().UTC()
-	rec, err := ensureExecution(db, p.consumerScope, env.EventID, env.EventType, now)
+	rec, err := ensureExecution(db, p.consumerScope, env.EventId, env.EventType, now)
 	if err != nil {
 		return err
 	}
@@ -390,7 +390,7 @@ func (p *TransactionalProcessor) RecordQuarantinedInTx(ctx context.Context, env 
 			Summary:        summary,
 			ClaimToken:     rec.ClaimToken + 1,
 		}
-		if err := db.Model(&Record{}).Where("consumer_scope = ? AND event_id = ?", p.consumerScope, env.EventID).
+		if err := db.Model(&Record{}).Where("consumer_scope = ? AND event_id = ?", p.consumerScope, env.EventId).
 			Updates(map[string]any{
 				"status":          string(StatusQuarantined),
 				"result_revision": result.ResultRevision,
@@ -421,31 +421,31 @@ func (p *TransactionalProcessor) appendReceiptInTx(
 	if !p.receiptOpts.Enabled {
 		return nil
 	}
-	targetSubject, err := receipt.BuildSubject(p.receiptOpts.Env, env.SourceAppID)
+	targetSubject, err := receipt.BuildSubject(p.receiptOpts.Env, env.SourceAppId)
 	if err != nil {
 		return fmt.Errorf("inbox: build receipt target subject: %w", err)
 	}
-	receiptID, err := event.NewEventID()
+	receiptId, err := event.NewEventId()
 	if err != nil {
 		return err
 	}
 	rcptEnv := &receipt.Envelope{
-		ReceiptID:        receiptID,
-		EventID:          env.EventID,
+		ReceiptId:        receiptId,
+		EventId:          env.EventId,
 		EventType:        env.EventType,
-		SubscriptionID:   p.consumerScope,
+		SubscriptionId:   p.consumerScope,
 		ResultRevision:   res.ResultRevision,
 		Outcome:          res.Outcome,
 		ResultCode:       res.ResultCode,
 		Summary:          res.Summary,
 		ResultRef:        res.ResultRef,
-		SourceService:    env.SourceAppID,
+		SourceService:    env.SourceAppId,
 		ExecutorService:  p.receiptOpts.ExecutorService,
 		ExecutorInstance: p.receiptOpts.ExecutorInstance,
 		ExecutorRegion:   p.receiptOpts.ExecutorRegion,
 		OccurredAtMs:     now.UnixMilli(),
-		TraceID:          env.TraceID,
-		CorrelationID:    env.CorrelationID,
+		TraceId:          env.TraceId,
+		CorrelationId:    env.CorrelationId,
 	}
 	if err := receipt.AppendPendingInTx(txDB, rcptEnv, targetSubject, now); err != nil {
 		return fmt.Errorf("inbox: append pending receipt: %w", err)

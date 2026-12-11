@@ -21,11 +21,11 @@ var (
 // ClaimedRecord 表示由 Relay 在短事务中成功抢占的不可变待发布记录快照。
 // ClaimToken 为本次抢占的 Fencing Token，后续续租、标 SENT 或退避重试必须携带该值做 CAS。
 type ClaimedRecord struct {
-	ID               string
+	Id               string
 	Subject          string
 	EventType        string
 	AggregateType    string
-	AggregateID      string
+	AggregateId      string
 	AggregateVersion int64
 	EnvelopeBytes    []byte
 	ClaimToken       int64
@@ -166,11 +166,11 @@ func (q *PGQueue) ClaimBatch(ctx context.Context, limit int, lease time.Duration
 	for rows.Next() {
 		var rec ClaimedRecord
 		if err := rows.Scan(
-			&rec.ID,
+			&rec.Id,
 			&rec.Subject,
 			&rec.EventType,
 			&rec.AggregateType,
-			&rec.AggregateID,
+			&rec.AggregateId,
 			&rec.AggregateVersion,
 			&rec.EnvelopeBytes,
 			&rec.ClaimToken,

@@ -1,5 +1,10 @@
 # 更新记录
 
+## 未发布
+
+- 统一公共字段、接口和函数的 `ID` 命名为 `Id`，例如 `EventId`、`NewEventId`、`AppendWithId` 和 `GetByEventId`；SQL 列、JSON 键与消息头保持不变。
+- 同步测试中的调用名称和接入示例。
+
 ## v0.0.5
 
 - 通过 `RegisterEvents` 集中注册事件与回调，形成发布、执行、回执和查询的内部事件总线。

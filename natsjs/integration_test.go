@@ -38,7 +38,7 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 		nc.Close()
 	})
 
-	prefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppID)
+	prefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
 	pub, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, prefix))
 	if err != nil {
 		t.Fatalf("NewPublisher failed: %v", err)
@@ -52,7 +52,7 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 	t.Logf("verified stream=%s retention=%s discard=%s msgs=%d",
 		info.Config.Name, info.Config.Retention, info.Config.Discard, info.State.Msgs)
 
-	// 2. 构建合法事件并发布，获得真实 PubAck；重复用同一 EventID 发布幂等去重成功。
+	// 2. 构建合法事件并发布，获得真实 PubAck；重复用同一 EventId 发布幂等去重成功。
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
 		EventType:    "it.relay.pinged.v1",
@@ -66,7 +66,7 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          cfg.Env,
-		ServiceAppID: cfg.ProviderAppID,
+		ServiceAppId: cfg.ProviderAppId,
 	}, reg)
 	if err != nil {
 		t.Fatalf("NewBuilder: %v", err)
@@ -75,7 +75,7 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 		Scope: event.TenantScope("it_tenant"),
 		Aggregate: event.AggregateRef{
 			Type:    "relay_probe",
-			ID:      "probe-1",
+			Id:      "probe-1",
 			Version: 1,
 		},
 	})
@@ -84,7 +84,7 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 	}
 
 	msg := relay.Message{
-		EventID:       prepared.EventID,
+		EventId:       prepared.EventId,
 		Subject:       prepared.Subject,
 		EventType:     prepared.EventType,
 		EnvelopeBytes: prepared.EnvelopeBytes,

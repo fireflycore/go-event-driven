@@ -17,17 +17,17 @@ import (
 // TracerName 为 go-event-driven/adapter 的标准 OTel Instrumentation Scope 名称。
 const TracerName = "github.com/fireflycore/go-event-driven/adapter"
 
-// SpanContextFromEnvelope 将 Envelope 中持久化的 W3C TraceID 与 SpanID 解析为远端 SpanContext。
+// SpanContextFromEnvelope 将 Envelope 中持久化的 W3C TraceId 与 SpanId 解析为远端 SpanContext。
 // 缺失或非法十六进制值返回 (zero, false)，不会报错中断事件消费。
 func SpanContextFromEnvelope(env *event.Envelope) (trace.SpanContext, bool) {
 	if env == nil {
 		return trace.SpanContext{}, false
 	}
-	tid, err := trace.TraceIDFromHex(strings.TrimSpace(env.TraceID))
+	tid, err := trace.TraceIDFromHex(strings.TrimSpace(env.TraceId))
 	if err != nil || !tid.IsValid() {
 		return trace.SpanContext{}, false
 	}
-	sid, err := trace.SpanIDFromHex(strings.TrimSpace(env.SpanID))
+	sid, err := trace.SpanIDFromHex(strings.TrimSpace(env.SpanId))
 	if err != nil || !sid.IsValid() {
 		return trace.SpanContext{}, false
 	}
@@ -50,7 +50,7 @@ func SpanLinkFromEnvelope(env *event.Envelope) (trace.Link, bool) {
 		SpanContext: sc,
 		Attributes: []attribute.KeyValue{
 			attribute.String("messaging.link.type", "producer_event"),
-			attribute.String("messaging.message.id", env.EventID),
+			attribute.String("messaging.message.id", env.EventId),
 		},
 	}, true
 }
@@ -70,7 +70,7 @@ func WithConsumerTracer(tracer trace.Tracer) TraceOption {
 }
 
 // WrapTransactionalHandler 为事务型消费处理器包装异步 Consumer Span 与生产者 Span Link。
-// 包装器通过 trace.WithNewRoot() 开启独立消费根 Span 并经 Link 关联原 TraceID/SpanID，
+// 包装器通过 trace.WithNewRoot() 开启独立消费根 Span 并经 Link 关联原 TraceId/SpanId，
 // 同时完整透传 txCtx 中的 gormx/tx 活跃事务句柄；绝不向 Span 写入业务载荷或敏感凭证。
 func WrapTransactionalHandler(
 	consumerScope string,
@@ -136,17 +136,17 @@ func WrapResultHandler(
 			spanName = "event.consume " + env.EventType
 			attrs = append(
 				attrs,
-				attribute.String("messaging.message.id", env.EventID),
+				attribute.String("messaging.message.id", env.EventId),
 				attribute.String("event.type", env.EventType),
-				attribute.String("event.source_app_id", env.SourceAppID),
+				attribute.String("event.source_app_id", env.SourceAppId),
 				attribute.String("event.aggregate_type", env.AggregateType),
 				attribute.String("event.aggregate_version", strconv.FormatUint(env.AggregateVersion, 10)),
 			)
-			if env.TenantID != "" {
-				attrs = append(attrs, attribute.String("event.tenant_id", env.TenantID))
+			if env.TenantId != "" {
+				attrs = append(attrs, attribute.String("event.tenant_id", env.TenantId))
 			}
-			if env.InvokeAppID != "" {
-				attrs = append(attrs, attribute.String("event.invoke_app_id", env.InvokeAppID))
+			if env.InvokeAppId != "" {
+				attrs = append(attrs, attribute.String("event.invoke_app_id", env.InvokeAppId))
 			}
 			if link, ok := SpanLinkFromEnvelope(env); ok {
 				startOpts = append(startOpts, trace.WithLinks(link))

@@ -18,9 +18,9 @@ func TestReceiptPublisherUsesControlSubjectAndBrokerAcknowledgement(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, _ := event.NewEventID()
+	id, _ := event.NewEventId()
 	message := relay.Message{
-		EventID:       id,
+		EventId:       id,
 		Subject:       "rcpt.dev.orders",
 		EnvelopeBytes: []byte(`{"receipt":true}`),
 	}

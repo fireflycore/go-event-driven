@@ -30,7 +30,7 @@ func regressionFixture(t *testing.T) (*event.Registry, *event.PreparedEvent) {
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg)
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func regressionFixture(t *testing.T) (*event.Registry, *event.PreparedEvent) {
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",
-			ID:      "u1",
+			Id:      "u1",
 			Version: 1,
 		},
 	})
@@ -215,8 +215,8 @@ func TestReplayRequiresExplicitAuditedTargetForIntakeScope(t *testing.T) {
 	if err := runner.ReplayQuarantined(context.Background(), rec); !errors.Is(err, consumer.ErrInvalidBinding) {
 		t.Fatalf("unaudited remapping must fail: %v", err)
 	}
-	commandID := "approved-command"
-	rec.LastCommandID = &commandID
+	commandId := "approved-command"
+	rec.LastCommandId = &commandId
 	if err := runner.ReplayQuarantined(context.Background(), rec); err != nil || handled != 1 {
 		t.Fatalf("approved intake replay must execute target handler: err=%v handled=%d", err, handled)
 	}

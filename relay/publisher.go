@@ -3,9 +3,9 @@ package relay
 import "context"
 
 // Message 表示 Relay 从 sys_outbox 抢占并投递到 Broker 的不可变事件快照。
-// EventID 用作 Broker 去重键（例如 Nats-Msg-Id），重试必须沿用原 ID、原 Subject 与原 EnvelopeBytes。
+// EventId 用作 Broker 去重键（例如 Nats-Msg-Id），重试必须沿用原 Id、原 Subject 与原 EnvelopeBytes。
 type Message struct {
-	EventID       string
+	EventId       string
 	Subject       string
 	EventType     string
 	EnvelopeBytes []byte

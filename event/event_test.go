@@ -27,18 +27,18 @@ func TestPlainPayloadAndJSONWireContract(t *testing.T) {
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg,
 		event.WithExtensionWhitelist("region"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	type snapshot struct {
-		UserID string `json:"user_id"`
+		UserId string `json:"user_id"`
 		Active bool   `json:"active"`
 	}
 	value := snapshot{
-		UserID: "u1",
+		UserId: "u1",
 		Active: false,
 	}
 	jsonPayload, err := json.Marshal(value)
@@ -57,7 +57,7 @@ func TestPlainPayloadAndJSONWireContract(t *testing.T) {
 				Scope: event.TenantScope("t1"),
 				Aggregate: event.AggregateRef{
 					Type:    "user",
-					ID:      "u1",
+					Id:      "u1",
 					Version: math.MaxInt64,
 				},
 				Extensions: extensions,
@@ -106,12 +106,12 @@ func TestPlainPayloadAndJSONWireContract(t *testing.T) {
 }
 
 func TestUUIDv7Validation(t *testing.T) {
-	id, err := event.NewEventID()
+	id, err := event.NewEventId()
 	if err != nil {
-		t.Fatalf("NewEventID failed: %v", err)
+		t.Fatalf("NewEventId failed: %v", err)
 	}
-	if err := event.ValidateEventID(id); err != nil {
-		t.Fatalf("ValidateEventID(%q) failed: %v", id, err)
+	if err := event.ValidateEventId(id); err != nil {
+		t.Fatalf("ValidateEventId(%q) failed: %v", id, err)
 	}
 
 	v4 := uuid.New().String()
@@ -128,8 +128,8 @@ func TestUUIDv7Validation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := event.ValidateEventID(tc.id); !errors.Is(err, event.ErrInvalidEventID) {
-				t.Fatalf("expected ErrInvalidEventID for %q, got %v", tc.id, err)
+			if err := event.ValidateEventId(tc.id); !errors.Is(err, event.ErrInvalidEventId) {
+				t.Fatalf("expected ErrInvalidEventId for %q, got %v", tc.id, err)
 			}
 		})
 	}
@@ -138,7 +138,7 @@ func TestUUIDv7Validation(t *testing.T) {
 func TestSubjectBuildParseAndInjectionDefense(t *testing.T) {
 	validTenant := event.SubjectParts{
 		Env:           "it_m1",
-		ProviderAppID: "firefly_it",
+		ProviderAppId: "firefly_it",
 		Domain:        "user",
 		EventName:     "disabled",
 		MajorVersion:  1,
@@ -155,9 +155,9 @@ func TestSubjectBuildParseAndInjectionDefense(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseSubject failed: %v", err)
 	}
-	if parsed.Env != "it_m1" || parsed.ProviderAppID != "firefly_it" || parsed.Domain != "user" ||
+	if parsed.Env != "it_m1" || parsed.ProviderAppId != "firefly_it" || parsed.Domain != "user" ||
 		parsed.EventName != "disabled" || parsed.MajorVersion != 1 || parsed.Scope.IsGlobal() ||
-		parsed.Scope.TenantID() != "tenant-001" {
+		parsed.Scope.TenantId() != "tenant-001" {
 		t.Fatalf("unexpected parsed subject: %+v", parsed)
 	}
 
@@ -174,7 +174,7 @@ func TestSubjectBuildParseAndInjectionDefense(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseSubject global failed: %v", err)
 	}
-	if !parsedGlobal.Scope.IsGlobal() || parsedGlobal.Scope.TenantID() != "" {
+	if !parsedGlobal.Scope.IsGlobal() || parsedGlobal.Scope.TenantId() != "" {
 		t.Fatalf("expected global scope, got %+v", parsedGlobal.Scope)
 	}
 
@@ -190,8 +190,8 @@ func TestSubjectBuildParseAndInjectionDefense(t *testing.T) {
 	for _, bad := range badTenants {
 		p := validTenant
 		p.Scope = event.TenantScope(bad)
-		if _, err := event.BuildSubject(p); !errors.Is(err, event.ErrInvalidTenantID) {
-			t.Fatalf("expected ErrInvalidTenantID for tenant %q, got %v", bad, err)
+		if _, err := event.BuildSubject(p); !errors.Is(err, event.ErrInvalidTenantId) {
+			t.Fatalf("expected ErrInvalidTenantId for tenant %q, got %v", bad, err)
 		}
 	}
 
@@ -426,7 +426,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	if _, err := event.NewBuilder(
 		event.ProducerIdentity{
 			Env:          "it_m1",
-			ServiceAppID: "firefly_it",
+			ServiceAppId: "firefly_it",
 		},
 		reg,
 		event.WithExtensionWhitelist("x-firefly-authz-sign"),
@@ -438,7 +438,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	builder, err := event.NewBuilder(
 		event.ProducerIdentity{
 			Env:          "it_m1",
-			ServiceAppID: "firefly_it",
+			ServiceAppId: "firefly_it",
 		},
 		reg,
 		event.WithExtensionWhitelist("region", "source_channel"),
@@ -453,16 +453,16 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "app-console:user-42",
+			Id:      "app-console:user-42",
 			Version: 12,
 		},
 		Attribution: event.Attribution{
-			InvokeAppID:   "gateway-web",
-			ActorUserID:   "admin-001",
-			TraceID:       "0123456789abcdef0123456789abcdef",
-			SpanID:        "0123456789abcdef",
-			CorrelationID: "corr-99",
-			CausationID:   "cmd-88",
+			InvokeAppId:   "gateway-web",
+			ActorUserId:   "admin-001",
+			TraceId:       "0123456789abcdef0123456789abcdef",
+			SpanId:        "0123456789abcdef",
+			CorrelationId: "corr-99",
+			CausationId:   "cmd-88",
 		},
 		Extensions: map[string]string{
 			"region": "cn-northwest",
@@ -475,7 +475,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	if wantSub := "evt.it_m1.firefly_it.user.disabled.v1.tenant_alpha"; prepared.Subject != wantSub {
 		t.Fatalf("unexpected subject: got %q want %q", prepared.Subject, wantSub)
 	}
-	if err := event.ValidateEventID(prepared.EventID); err != nil {
+	if err := event.ValidateEventId(prepared.EventId); err != nil {
 		t.Fatalf("invalid generated event_id: %v", err)
 	}
 
@@ -484,15 +484,15 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UnmarshalEnvelope failed: %v", err)
 	}
-	if decoded.EventID != prepared.EventID ||
+	if decoded.EventId != prepared.EventId ||
 		decoded.EventType != "lhdht.user.disabled.v1" ||
 		decoded.SpecVersion != event.SpecVersionV1 ||
-		decoded.SourceAppID != "firefly_it" ||
-		decoded.InvokeAppID != "gateway-web" ||
-		decoded.ActorUserID != "admin-001" ||
-		decoded.TenantID != "tenant_alpha" ||
+		decoded.SourceAppId != "firefly_it" ||
+		decoded.InvokeAppId != "gateway-web" ||
+		decoded.ActorUserId != "admin-001" ||
+		decoded.TenantId != "tenant_alpha" ||
 		decoded.AggregateType != "app_user" ||
-		decoded.AggregateID != "app-console:user-42" ||
+		decoded.AggregateId != "app-console:user-42" ||
 		decoded.AggregateVersion != 12 ||
 		decoded.OccurredAtMs != fixedNow.UnixMilli() ||
 		decoded.Extensions["region"] != "cn-northwest" {
@@ -511,7 +511,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	if err := event.ValidateEnvelopeBinding(decoded, registeredDesc, prepared.Subject); err != nil {
 		t.Fatalf("ValidateEnvelopeBinding failed: %v", err)
 	}
-	decoded.TenantID = "tenant_other"
+	decoded.TenantId = "tenant_other"
 	if err := event.ValidateEnvelopeBinding(decoded, registeredDesc, prepared.Subject); !errors.Is(err, event.ErrEnvelopeMismatch) {
 		t.Fatalf("expected ErrEnvelopeMismatch on forged tenant_id, got %v", err)
 	}
@@ -521,7 +521,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "a:b",
+			Id:      "a:b",
 			Version: 1,
 		},
 	}); !errors.Is(err, event.ErrUnregisteredEvent) {
@@ -533,7 +533,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "user-42",
+			Id:      "user-42",
 			Version: 1,
 		},
 	}); !errors.Is(err, event.ErrInvalidAggregate) {
@@ -545,7 +545,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "app:user-42",
+			Id:      "app:user-42",
 			Version: 0,
 		},
 	}); !errors.Is(err, event.ErrInvalidAggregateVersion) {
@@ -557,7 +557,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "app:user-42",
+			Id:      "app:user-42",
 			Version: uint64(math.MaxInt64) + 1,
 		},
 	}); !errors.Is(err, event.ErrVersionOverflow) {
@@ -572,7 +572,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "app:user-42",
+			Id:      "app:user-42",
 			Version: 1,
 		},
 		Extensions: map[string]string{"arbitrary_header": "x"},
@@ -584,7 +584,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 			Scope: event.TenantScope("tenant_alpha"),
 			Aggregate: event.AggregateRef{
 				Type:    "app_user",
-				ID:      "app:user-42",
+				Id:      "app:user-42",
 				Version: 1,
 			},
 			Extensions: map[string]string{
@@ -600,7 +600,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		Scope: event.GlobalScope(),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "app:user-42",
+			Id:      "app:user-42",
 			Version: 1,
 		},
 	}); !errors.Is(err, event.ErrScopeRequired) {
@@ -660,8 +660,8 @@ func TestAppendFactAndStructuredResultContracts(t *testing.T) {
 
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "dev",
-		ServiceAppID: "order_svc",
-		InstanceID:   "order-1",
+		ServiceAppId: "order_svc",
+		InstanceId:   "order-1",
 		HomeRegion:   "cn-east-1",
 	}, reg)
 	if err != nil {
@@ -671,14 +671,14 @@ func TestAppendFactAndStructuredResultContracts(t *testing.T) {
 		Scope: event.GlobalScope(),
 		Aggregate: event.AggregateRef{
 			Type:    "order",
-			ID:      "ord-1",
+			Id:      "ord-1",
 			Version: 0,
 		},
 	})
 	if err != nil {
 		t.Fatalf("build append_fact event: %v", err)
 	}
-	if prepared.Envelope.SourceInstanceID != "order-1" || prepared.Envelope.SourceRegion != "cn-east-1" || prepared.Envelope.PayloadVersion != "v1" {
+	if prepared.Envelope.SourceInstanceId != "order-1" || prepared.Envelope.SourceRegion != "cn-east-1" || prepared.Envelope.PayloadVersion != "v1" {
 		t.Fatalf("unexpected source metadata: %+v", prepared.Envelope)
 	}
 

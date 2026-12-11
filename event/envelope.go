@@ -17,44 +17,44 @@ const SpecVersionV1 = "1.0"
 // JSON 编码将 Payload 保存为 Base64 字符串；版本编码为十进制字符串，避免跨语言浮点精度损失。
 // 领域载荷的格式由事件类型及其版本约定，本库不导入业务协议或生成代码。
 type Envelope struct {
-	// EventID 为全局唯一且不可变的事件标识（UUIDv7）。
-	EventID string `json:"event_id"`
+	// EventId 为全局唯一且不可变的事件标识（UUIDv7）。
+	EventId string `json:"event_id"`
 	// EventType 为已注册的逻辑事件类型名。
 	EventType string `json:"event_type"`
 	// PayloadVersion 为领域载荷结构版本号（如 v1）。
 	PayloadVersion string `json:"payload_version,omitempty"`
 	// SpecVersion 为事件信封协议版本号（当前固定为 1.0）。
 	SpecVersion string `json:"spec_version"`
-	// SourceAppID 为发布事件的稳定服务标识。
-	SourceAppID string `json:"source_app_id"`
-	// SourceInstanceID 为发布事件的来源实例标识。
-	SourceInstanceID string `json:"source_instance_id,omitempty"`
+	// SourceAppId 为发布事件的稳定服务标识。
+	SourceAppId string `json:"source_app_id"`
+	// SourceInstanceId 为发布事件的来源实例标识。
+	SourceInstanceId string `json:"source_instance_id,omitempty"`
 	// SourceRegion 为发布事件的来源地区标识。
 	SourceRegion string `json:"source_region,omitempty"`
-	// InvokeAppID 为触发本次事件的上游调用方应用标识（归因用途）。
-	InvokeAppID string `json:"invoke_app_id,omitempty"`
-	// TenantID 为租户作用域标识（全局事件为空）。
-	TenantID string `json:"tenant_id,omitempty"`
+	// InvokeAppId 为触发本次事件的上游调用方应用标识（归因用途）。
+	InvokeAppId string `json:"invoke_app_id,omitempty"`
+	// TenantId 为租户作用域标识（全局事件为空）。
+	TenantId string `json:"tenant_id,omitempty"`
 	// AggregateType 为归属业务聚合根类型名。
 	AggregateType string `json:"aggregate_type"`
-	// AggregateID 为归属业务聚合根标识。
-	AggregateID string `json:"aggregate_id"`
+	// AggregateId 为归属业务聚合根标识。
+	AggregateId string `json:"aggregate_id"`
 	// AggregateVersion 为聚合版本号（追加事实允许为 0）。
 	AggregateVersion uint64 `json:"aggregate_version,string"`
 	// BaseVersion 为增量事件的基线版本号。
 	BaseVersion uint64 `json:"base_version,string"`
 	// OccurredAtMs 为业务事实发生的 UTC 毫秒时间戳。
 	OccurredAtMs int64 `json:"occurred_at_ms"`
-	// TraceID 为 W3C TraceContext 链路追踪标识。
-	TraceID string `json:"trace_id,omitempty"`
-	// SpanID 为发布侧当前 Span 标识。
-	SpanID string `json:"span_id,omitempty"`
-	// ActorUserID 为发起操作的用户归因标识（不含令牌）。
-	ActorUserID string `json:"actor_user_id,omitempty"`
-	// CorrelationID 为跨服务串联请求的业务关联标识。
-	CorrelationID string `json:"correlation_id,omitempty"`
-	// CausationID 为触发本事件的直接前置事件或命令标识。
-	CausationID string `json:"causation_id,omitempty"`
+	// TraceId 为 W3C TraceContext 链路追踪标识。
+	TraceId string `json:"trace_id,omitempty"`
+	// SpanId 为发布侧当前 Span 标识。
+	SpanId string `json:"span_id,omitempty"`
+	// ActorUserId 为发起操作的用户归因标识（不含令牌）。
+	ActorUserId string `json:"actor_user_id,omitempty"`
+	// CorrelationId 为跨服务串联请求的业务关联标识。
+	CorrelationId string `json:"correlation_id,omitempty"`
+	// CausationId 为触发本事件的直接前置事件或命令标识。
+	CausationId string `json:"causation_id,omitempty"`
 	// Payload 为调用方序列化后的不可变业务载荷字节。
 	Payload []byte `json:"payload"`
 	// Extensions 为受白名单与敏感头拦截约束的扩展元数据。
@@ -62,14 +62,14 @@ type Envelope struct {
 }
 
 // ProducerIdentity 表示部署绑定的生产者服务身份。
-// SourceAppID 来自服务部署绑定（ServiceAppId），不得与在线调用方 InvokeAppID 或 ActorUserID 混用。
+// SourceAppId 来自服务部署绑定（ServiceAppId），不得与在线调用方 InvokeAppId 或 ActorUserId 混用。
 type ProducerIdentity struct {
 	// Env 为运行环境槽位标识（如 dev、prod）。
 	Env string
-	// ServiceAppID 为发布方的稳定服务名标识。
-	ServiceAppID string
-	// InstanceID 为发布方当前运行实例标识。
-	InstanceID string
+	// ServiceAppId 为发布方的稳定服务名标识。
+	ServiceAppId string
+	// InstanceId 为发布方当前运行实例标识。
+	InstanceId string
 	// HomeRegion 为发布方所属权威地区标识。
 	HomeRegion string
 }
@@ -79,7 +79,7 @@ func (p ProducerIdentity) Validate() error {
 	if err := ValidateRouteSlot("env", p.Env); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidProducerIdentity, err)
 	}
-	if err := ValidateRouteSlot("source_app_id", p.ServiceAppID); err != nil {
+	if err := ValidateRouteSlot("source_app_id", p.ServiceAppId); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidProducerIdentity, err)
 	}
 	return nil
@@ -89,8 +89,8 @@ func (p ProducerIdentity) Validate() error {
 type AggregateRef struct {
 	// Type 为聚合根类型名。
 	Type string
-	// ID 为聚合根业务主键。
-	ID string
+	// Id 为聚合根业务主键。
+	Id string
 	// Version 为聚合当前单调版本号（追加事实允许为 0）。
 	Version uint64
 	// BaseVersion 为增量事件对应的前序基线版本号。
@@ -100,24 +100,24 @@ type AggregateRef struct {
 // Attribution 表示可选的归因与链路追踪上下文。
 // 仅承载可信归因与 W3C Trace 标识，严禁携带在线 Token 或短期签名。
 type Attribution struct {
-	// InvokeAppID 为上游调用方应用标识。
-	InvokeAppID string
-	// ActorUserID 为操作人用户标识。
-	ActorUserID string
-	// TraceID 为 W3C Trace 标识。
-	TraceID string
-	// SpanID 为当前 Span 标识。
-	SpanID string
-	// CorrelationID 为跨服务业务关联标识。
-	CorrelationID string
-	// CausationID 为直接因果事件标识。
-	CausationID string
+	// InvokeAppId 为上游调用方应用标识。
+	InvokeAppId string
+	// ActorUserId 为操作人用户标识。
+	ActorUserId string
+	// TraceId 为 W3C Trace 标识。
+	TraceId string
+	// SpanId 为当前 Span 标识。
+	SpanId string
+	// CorrelationId 为跨服务业务关联标识。
+	CorrelationId string
+	// CausationId 为直接因果事件标识。
+	CausationId string
 }
 
 // BuildInput 为构建不可变 EventEnvelope 与确定 Subject 所需的输入。
 type BuildInput struct {
-	// EventID 可选：为空时自动生成 UUIDv7；非空时严格校验为规范 UUIDv7。
-	EventID string
+	// EventId 可选：为空时自动生成 UUIDv7；非空时严格校验为规范 UUIDv7。
+	EventId string
 	// OccurredAt 可选：为零值时使用当前 UTC 时间。
 	OccurredAt time.Time
 	// Scope 必填：必须通过 TenantScope(...) 或 GlobalScope() 显式构造。
@@ -134,16 +134,16 @@ type BuildInput struct {
 // 公共字段可读，但落盘前会核验它们与 EnvelopeBytes 一致，避免修改索引后投递另一份事件。
 // 供 Outbox 在业务事务内直接持久化 EnvelopeBytes 与 Subject，后续 Relay 重试不再重建事件身份。
 type PreparedEvent struct {
-	// EventID 为冻结后的全局唯一事件标识。
-	EventID string
+	// EventId 为冻结后的全局唯一事件标识。
+	EventId string
 	// Subject 为计算确定的目标 NATS Subject。
 	Subject string
 	// EventType 为已注册逻辑事件类型名。
 	EventType string
 	// AggregateType 为聚合根类型名。
 	AggregateType string
-	// AggregateID 为聚合根标识。
-	AggregateID string
+	// AggregateId 为聚合根标识。
+	AggregateId string
 	// AggregateVersion 为聚合版本号。
 	AggregateVersion uint64
 	// Envelope 为冻结后的事件信封结构。
@@ -240,13 +240,13 @@ func (b *Builder) Build(eventType string, payload []byte, input BuildInput) (*Pr
 		return nil, err
 	}
 
-	eventID := input.EventID
-	if eventID == "" {
-		eventID, err = NewEventID()
+	eventId := input.EventId
+	if eventId == "" {
+		eventId, err = NewEventId()
 		if err != nil {
 			return nil, err
 		}
-	} else if err := ValidateEventID(eventID); err != nil {
+	} else if err := ValidateEventId(eventId); err != nil {
 		return nil, err
 	}
 
@@ -263,7 +263,7 @@ func (b *Builder) Build(eventType string, payload []byte, input BuildInput) (*Pr
 
 	subject, err := BuildSubject(SubjectParts{
 		Env:           b.identity.Env,
-		ProviderAppID: b.identity.ServiceAppID,
+		ProviderAppId: b.identity.ServiceAppId,
 		Domain:        desc.Domain,
 		EventName:     desc.EventName,
 		MajorVersion:  desc.MajorVersion,
@@ -274,25 +274,25 @@ func (b *Builder) Build(eventType string, payload []byte, input BuildInput) (*Pr
 	}
 
 	env := &Envelope{
-		EventID:          eventID,
+		EventId:          eventId,
 		EventType:        desc.EventType,
 		PayloadVersion:   fmt.Sprintf("v%d", desc.MajorVersion),
 		SpecVersion:      SpecVersionV1,
-		SourceAppID:      b.identity.ServiceAppID,
-		SourceInstanceID: b.identity.InstanceID,
+		SourceAppId:      b.identity.ServiceAppId,
+		SourceInstanceId: b.identity.InstanceId,
 		SourceRegion:     b.identity.HomeRegion,
-		InvokeAppID:      input.Attribution.InvokeAppID,
-		TenantID:         input.Scope.TenantID(),
+		InvokeAppId:      input.Attribution.InvokeAppId,
+		TenantId:         input.Scope.TenantId(),
 		AggregateType:    input.Aggregate.Type,
-		AggregateID:      input.Aggregate.ID,
+		AggregateId:      input.Aggregate.Id,
 		AggregateVersion: input.Aggregate.Version,
 		BaseVersion:      input.Aggregate.BaseVersion,
 		OccurredAtMs:     occurredAtMs,
-		TraceID:          input.Attribution.TraceID,
-		SpanID:           input.Attribution.SpanID,
-		ActorUserID:      input.Attribution.ActorUserID,
-		CorrelationID:    input.Attribution.CorrelationID,
-		CausationID:      input.Attribution.CausationID,
+		TraceId:          input.Attribution.TraceId,
+		SpanId:           input.Attribution.SpanId,
+		ActorUserId:      input.Attribution.ActorUserId,
+		CorrelationId:    input.Attribution.CorrelationId,
+		CausationId:      input.Attribution.CausationId,
 		Payload:          bytes.Clone(payload),
 		Extensions:       sanitizedExt,
 	}
@@ -303,11 +303,11 @@ func (b *Builder) Build(eventType string, payload []byte, input BuildInput) (*Pr
 	}
 
 	return &PreparedEvent{
-		EventID:          eventID,
+		EventId:          eventId,
 		Subject:          subject,
 		EventType:        desc.EventType,
 		AggregateType:    input.Aggregate.Type,
-		AggregateID:      input.Aggregate.ID,
+		AggregateId:      input.Aggregate.Id,
 		AggregateVersion: input.Aggregate.Version,
 		Envelope:         env,
 		EnvelopeBytes:    envBytes,
@@ -331,8 +331,8 @@ func (p *PreparedEvent) Validate() error {
 	if p.Subject != p.builtSubject || sha256.Sum256(p.EnvelopeBytes) != p.builtDigest {
 		return fmt.Errorf("%w: prepared routing or encoded snapshot changed after build", ErrEnvelopeMismatch)
 	}
-	if p.EventID != decoded.EventID || p.EventType != decoded.EventType ||
-		p.AggregateType != decoded.AggregateType || p.AggregateID != decoded.AggregateID ||
+	if p.EventId != decoded.EventId || p.EventType != decoded.EventType ||
+		p.AggregateType != decoded.AggregateType || p.AggregateId != decoded.AggregateId ||
 		p.AggregateVersion != decoded.AggregateVersion {
 		return fmt.Errorf("%w: prepared metadata differs from envelope bytes", ErrEnvelopeMismatch)
 	}
@@ -351,22 +351,22 @@ func (p *PreparedEvent) Validate() error {
 }
 
 func validateAttribution(attr Attribution) error {
-	if attr.InvokeAppID != "" && strings.ContainsAny(attr.InvokeAppID, " \t\r\n") {
+	if attr.InvokeAppId != "" && strings.ContainsAny(attr.InvokeAppId, " \t\r\n") {
 		return fmt.Errorf("%w: invoke_app_id contains whitespace", ErrInvalidProducerIdentity)
 	}
-	if attr.ActorUserID != "" && strings.ContainsAny(attr.ActorUserID, " \t\r\n") {
+	if attr.ActorUserId != "" && strings.ContainsAny(attr.ActorUserId, " \t\r\n") {
 		return fmt.Errorf("%w: actor_user_id contains whitespace", ErrInvalidProducerIdentity)
 	}
-	if attr.TraceID != "" && !isHexString(attr.TraceID, 32) {
+	if attr.TraceId != "" && !isHexString(attr.TraceId, 32) {
 		return fmt.Errorf("%w: trace_id must be 32 lowercase hex chars", ErrInvalidTraceContext)
 	}
-	if attr.SpanID != "" && !isHexString(attr.SpanID, 16) {
+	if attr.SpanId != "" && !isHexString(attr.SpanId, 16) {
 		return fmt.Errorf("%w: span_id must be 16 lowercase hex chars", ErrInvalidTraceContext)
 	}
-	if attr.CorrelationID != "" && strings.ContainsAny(attr.CorrelationID, " \t\r\n") {
+	if attr.CorrelationId != "" && strings.ContainsAny(attr.CorrelationId, " \t\r\n") {
 		return fmt.Errorf("%w: correlation_id contains whitespace", ErrInvalidTraceContext)
 	}
-	if attr.CausationID != "" && strings.ContainsAny(attr.CausationID, " \t\r\n") {
+	if attr.CausationId != "" && strings.ContainsAny(attr.CausationId, " \t\r\n") {
 		return fmt.Errorf("%w: causation_id contains whitespace", ErrInvalidTraceContext)
 	}
 	return nil

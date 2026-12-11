@@ -27,7 +27,7 @@ type stubState struct {
 	commitErr    error
 	eventType    string
 	scope        string
-	eventID      string
+	eventId      string
 	token        int64
 	failCommitAt int
 	commitCalls  int
@@ -57,7 +57,7 @@ func (c *stubConn) ExecContext(_ context.Context, query string, args []driver.Na
 	c.state.queries = append(c.state.queries, query)
 	if strings.Contains(query, "INSERT INTO sys_inbox") && len(args) >= 3 {
 		c.state.scope, _ = args[0].Value.(string)
-		c.state.eventID, _ = args[1].Value.(string)
+		c.state.eventId, _ = args[1].Value.(string)
 		c.state.eventType, _ = args[2].Value.(string)
 		c.state.token = 0
 	}
@@ -83,7 +83,7 @@ func (c *stubConn) QueryContext(_ context.Context, query string, _ []driver.Name
 		return &testRows{
 			columns: []string{"consumer_scope", "event_id", "event_type", "handler_mode", "status", "claim_token", "result_revision"},
 			values: []driver.Value{
-				c.state.scope, c.state.eventID, c.state.eventType, "TRANSACTIONAL", "PROCESSING", c.state.token, int64(0)},
+				c.state.scope, c.state.eventId, c.state.eventType, "TRANSACTIONAL", "PROCESSING", c.state.token, int64(0)},
 		}, nil
 	}
 	return &emptyRows{}, nil
@@ -152,18 +152,18 @@ func newTestMgr(t *testing.T) (*tx.Manager, *stubState) {
 
 func sampleEnvelope(t *testing.T) *event.Envelope {
 	t.Helper()
-	id, err := event.NewEventID()
+	id, err := event.NewEventId()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &event.Envelope{
-		EventID:          id,
+		EventId:          id,
 		EventType:        "demo.order.created.v1",
 		PayloadVersion:   "v1",
 		SpecVersion:      event.SpecVersionV1,
-		SourceAppID:      "order_svc",
+		SourceAppId:      "order_svc",
 		AggregateType:    "order",
-		AggregateID:      "ord-1",
+		AggregateId:      "ord-1",
 		AggregateVersion: 1,
 		OccurredAtMs:     time.Now().UTC().UnixMilli(),
 		Payload:          []byte(`{"id":"ord-1"}`),

@@ -88,8 +88,8 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 
 	identity := event.ProducerIdentity{
 		Env:          "test",
-		ServiceAppID: "application",
-		InstanceID:   "app-1",
+		ServiceAppId: "application",
+		InstanceId:   "app-1",
 		HomeRegion:   "cn-east-1",
 	}
 	valid := ApplicationConfig{
@@ -160,7 +160,7 @@ func TestApplicationRejectsAmbiguousRegistrationsAndBindings(t *testing.T) {
 	}
 	if err := config.validate(catalog, event.ProducerIdentity{
 		Env:          "test",
-		ServiceAppID: "application",
+		ServiceAppId: "application",
 	}); err == nil {
 		t.Fatal("independent groups were allowed to compete for the same durable")
 	}
@@ -176,7 +176,7 @@ func TestApplicationRejectsAmbiguousRegistrationsAndBindings(t *testing.T) {
 	config.Subscriptions["first"] = first
 	if err := config.validate(catalog, event.ProducerIdentity{
 		Env:          "test",
-		ServiceAppID: "application",
+		ServiceAppId: "application",
 	}); err == nil {
 		t.Fatal("independent groups were allowed to share a quarantine intake scope")
 	}

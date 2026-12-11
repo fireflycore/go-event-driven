@@ -3,8 +3,8 @@ package event
 import "errors"
 
 var (
-	// ErrInvalidEventID 表示 event_id 不是规范的 UUIDv7 字符串。
-	ErrInvalidEventID = errors.New("event: invalid uuidv7 event_id")
+	// ErrInvalidEventId 表示 event_id 不是规范的 UUIDv7 字符串。
+	ErrInvalidEventId = errors.New("event: invalid uuidv7 event_id")
 
 	// ErrInvalidSpecVersion 表示 Envelope 协议版本缺失或不受支持。
 	ErrInvalidSpecVersion = errors.New("event: invalid spec_version")
@@ -15,8 +15,8 @@ var (
 	// ErrScopeRequired 表示未显式声明事实作用域，禁止因缺少租户信息而静默降级为 global。
 	ErrScopeRequired = errors.New("event: explicit fact scope is required")
 
-	// ErrInvalidTenantID 表示租户标识非法或与全局保留标记冲突。
-	ErrInvalidTenantID = errors.New("event: invalid tenant_id")
+	// ErrInvalidTenantId 表示租户标识非法或与全局保留标记冲突。
+	ErrInvalidTenantId = errors.New("event: invalid tenant_id")
 
 	// ErrInvalidProducerIdentity 表示部署绑定的生产者身份（env / source_app_id）非法。
 	ErrInvalidProducerIdentity = errors.New("event: invalid producer identity")

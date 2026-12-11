@@ -16,7 +16,7 @@ import (
 )
 
 // NewRelayHooks 将 relay.Worker 事件回调桥接到 go-micro/logger.ServerLogger 与 OTel 计数器。
-// 仅记录路由、事件 ID、claim_token 与诊断错误，绝不记录事件载荷或凭据。
+// 仅记录路由、事件 Id、claim_token 与诊断错误，绝不记录事件载荷或凭据。
 func NewRelayHooks(log *logger.ServerLogger, m *Metrics) relay.Hooks {
 	return relay.Hooks{
 		OnPublished: func(ctx context.Context, rec outbox.ClaimedRecord) {
@@ -34,7 +34,7 @@ func NewRelayHooks(log *logger.ServerLogger, m *Metrics) relay.Hooks {
 			}
 			if log != nil {
 				log.WithContextWarn(ctx, "outbox relay scheduled retry",
-					zap.String("event_id", rec.ID),
+					zap.String("event_id", rec.Id),
 					zap.String("event_type", rec.EventType),
 					zap.String("subject", rec.Subject),
 					zap.Int64("claim_token", rec.ClaimToken),
@@ -52,7 +52,7 @@ func NewRelayHooks(log *logger.ServerLogger, m *Metrics) relay.Hooks {
 			}
 			if log != nil {
 				log.WithContextError(ctx, "outbox record marked DEAD",
-					zap.String("event_id", rec.ID),
+					zap.String("event_id", rec.Id),
 					zap.String("event_type", rec.EventType),
 					zap.String("subject", rec.Subject),
 					zap.Int64("claim_token", rec.ClaimToken),
@@ -70,7 +70,7 @@ func NewRelayHooks(log *logger.ServerLogger, m *Metrics) relay.Hooks {
 			}
 			if log != nil {
 				log.WithContextWarn(ctx, "outbox relay lost CAS fencing ownership",
-					zap.String("event_id", rec.ID),
+					zap.String("event_id", rec.Id),
 					zap.String("event_type", rec.EventType),
 					zap.Int64("claim_token", rec.ClaimToken),
 					zap.String("phase", phase),
@@ -102,7 +102,7 @@ func NewConsumerHooks(log *logger.ServerLogger, m *Metrics) consumer.Hooks {
 			if m != nil && m.consumerProcessedCounter != nil && env != nil {
 				m.consumerProcessedCounter.Add(ctx, 1, metric.WithAttributes(
 					attribute.String("event.type", env.EventType),
-					attribute.String("event.source_app_id", env.SourceAppID),
+					attribute.String("event.source_app_id", env.SourceAppId),
 				))
 			}
 		},
@@ -110,7 +110,7 @@ func NewConsumerHooks(log *logger.ServerLogger, m *Metrics) consumer.Hooks {
 			if m != nil && m.consumerDuplicateCounter != nil && env != nil {
 				m.consumerDuplicateCounter.Add(ctx, 1, metric.WithAttributes(
 					attribute.String("event.type", env.EventType),
-					attribute.String("event.source_app_id", env.SourceAppID),
+					attribute.String("event.source_app_id", env.SourceAppId),
 				))
 			}
 		},
@@ -127,7 +127,7 @@ func NewConsumerHooks(log *logger.ServerLogger, m *Metrics) consumer.Hooks {
 					originRef = d.OriginRef()
 				}
 				log.WithContextError(ctx, "consumer quarantined message",
-					zap.String("quarantine_id", decision.RecordID),
+					zap.String("quarantine_id", decision.RecordId),
 					zap.String("recovery_key", decision.RecoveryKey),
 					zap.String("status", string(decision.Status)),
 					zap.Int32("failure_count", decision.FailureCount),
@@ -188,7 +188,7 @@ func NewQuarantineWorkerHooks(log *logger.ServerLogger, m *Metrics) quarantine.W
 			}
 			if log != nil {
 				log.WithContextInfo(ctx, "quarantine record redriven and resolved",
-					zap.String("quarantine_id", rec.ID),
+					zap.String("quarantine_id", rec.Id),
 					zap.String("consumer_scope", rec.ConsumerScope),
 					zap.String("recovery_key", rec.RecoveryKey),
 				)
@@ -202,7 +202,7 @@ func NewQuarantineWorkerHooks(log *logger.ServerLogger, m *Metrics) quarantine.W
 			}
 			if log != nil {
 				log.WithContextWarn(ctx, "quarantine record redrive failed and returned to QUARANTINED",
-					zap.String("quarantine_id", rec.ID),
+					zap.String("quarantine_id", rec.Id),
 					zap.String("consumer_scope", rec.ConsumerScope),
 					zap.String("recovery_key", rec.RecoveryKey),
 					zap.Error(err),
@@ -212,7 +212,7 @@ func NewQuarantineWorkerHooks(log *logger.ServerLogger, m *Metrics) quarantine.W
 		OnFenceLost: func(ctx context.Context, rec quarantine.Record, phase string) {
 			if log != nil {
 				log.WithContextWarn(ctx, "quarantine worker lost CAS fencing ownership",
-					zap.String("quarantine_id", rec.ID),
+					zap.String("quarantine_id", rec.Id),
 					zap.String("consumer_scope", rec.ConsumerScope),
 					zap.Int64("claim_token", rec.ClaimToken),
 					zap.String("phase", phase),

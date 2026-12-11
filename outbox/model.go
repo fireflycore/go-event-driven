@@ -24,8 +24,8 @@ const (
 // Record 映射 sys_outbox 标准基础设施表。
 // AggregateVersion 以 int64 映射 PostgreSQL BIGINT，需经 event.ToSignedVersion 安全转换避免 uint64 静默溢出。
 type Record struct {
-	// ID 为事件全局唯一标识（UUID 主键）。
-	ID string `gorm:"column:id;type:uuid;primaryKey"`
+	// Id 为事件全局唯一标识（UUID 主键）。
+	Id string `gorm:"column:id;type:uuid;primaryKey"`
 	// Subject 为投递目标 NATS Subject。
 	Subject string `gorm:"column:subject;type:text;not null"`
 	// EventType 为逻辑事件类型名。
@@ -40,11 +40,11 @@ type Record struct {
 	SourceRegion string `gorm:"column:source_region;type:text;not null;default:''"`
 	// AggregateType 为归属聚合根类型名。
 	AggregateType string `gorm:"column:aggregate_type;type:text;not null"`
-	// AggregateID 为归属聚合根业务标识。
-	AggregateID string `gorm:"column:aggregate_id;type:text;not null"`
+	// AggregateId 为归属聚合根业务标识。
+	AggregateId string `gorm:"column:aggregate_id;type:text;not null"`
 	// AggregateVersion 为聚合版本号（已做 BIGINT 安全范围校验）。
 	AggregateVersion int64 `gorm:"column:aggregate_version;type:bigint;not null"`
-	// ContentDigest 为不可变信封字节的 SHA-256 摘要（用于同 ID 异内容冲突校验）。
+	// ContentDigest 为不可变信封字节的 SHA-256 摘要（用于同 Id 异内容冲突校验）。
 	ContentDigest string `gorm:"column:content_digest;type:text;not null;default:''"`
 	// EnvelopeBytes 为不可变事件信封序列化字节。
 	EnvelopeBytes []byte `gorm:"column:envelope_bytes;type:bytea;not null"`
@@ -98,15 +98,15 @@ func NewRecordFromPrepared(prepared *event.PreparedEvent, now time.Time) (*Recor
 	}
 
 	return &Record{
-		ID:               prepared.EventID,
+		Id:               prepared.EventId,
 		Subject:          prepared.Subject,
 		EventType:        prepared.EventType,
 		PayloadVersion:   payloadVersion,
-		SourceService:    prepared.Envelope.SourceAppID,
-		SourceInstance:   prepared.Envelope.SourceInstanceID,
+		SourceService:    prepared.Envelope.SourceAppId,
+		SourceInstance:   prepared.Envelope.SourceInstanceId,
 		SourceRegion:     prepared.Envelope.SourceRegion,
 		AggregateType:    prepared.AggregateType,
-		AggregateID:      prepared.AggregateID,
+		AggregateId:      prepared.AggregateId,
 		AggregateVersion: signedVer,
 		ContentDigest:    hex.EncodeToString(digest[:]),
 		EnvelopeBytes:    copiedBytes,

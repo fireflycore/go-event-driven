@@ -28,8 +28,8 @@ type IntakeStore interface {
 type RecoveryStore interface {
 	ClaimRetryingBatch(ctx context.Context, limit int, lease time.Duration) ([]Record, error)
 	RenewRetryingLease(ctx context.Context, id string, claimToken int64, lease time.Duration) (bool, error)
-	MarkRedriveSucceeded(ctx context.Context, id string, claimToken int64, commandID *string, resolvedAt time.Time) (bool, error)
-	MarkRedriveFailed(ctx context.Context, id string, claimToken int64, commandID *string, lastErr string) (bool, error)
+	MarkRedriveSucceeded(ctx context.Context, id string, claimToken int64, commandId *string, resolvedAt time.Time) (bool, error)
+	MarkRedriveFailed(ctx context.Context, id string, claimToken int64, commandId *string, lastErr string) (bool, error)
 }
 
 // StoreOption 配置 PGStore 的可选参数。

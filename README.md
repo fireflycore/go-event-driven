@@ -8,7 +8,7 @@ Firefly 内部事件总线 Go SDK，专注**事件发布 → 业务执行 → �
 ## 目录结构
 
 - `event/`：不可变事件信封、Subject 规范、语义描述符（`SNAPSHOT` / `APPEND_FACT` / `DELTA` / `INVALIDATION`）、结构化执行结果与确定性拒绝（`HandlerResult` / `RejectionError`）。
-- `outbox/`：与业务共用 `gormx/tx` 根事务的发布记录与不可变内容摘要防冲突校验（`AppendWithID` / `GetByEventID`）。
+- `outbox/`：与业务共用 `gormx/tx` 根事务的发布记录与不可变内容摘要防冲突校验（`AppendWithId` / `GetByEventId`）。
 - `inbox/`：逻辑订阅执行记录、独立尝试记录（`AttemptTracker`）、`gormx/tx.InSavePoint` 确定拒绝隔离、同事务待发回执落盘与状态查询（`QueryExecutions` / `ListAttempts`）。
 - `receipt/`：独立控制通道（`rcpt.<env>.<source_service>`）待发回执中继（`RelayWorker`）与发布方幂等修订归集（`ReceiverWorker` / `PGReceiverStore`）。
 - `relay/`：事务外事件中继器，PubAck 丢失后以原 `event_id` 退避重试。

@@ -9,7 +9,7 @@ import (
 
 // Publisher 抽象向独立回执控制通道发布消息的能力（使用稳定 receipt_id 作为 NATS Msg-ID）。
 type Publisher interface {
-	Publish(ctx context.Context, subject, msgID string, data []byte) error
+	Publish(ctx context.Context, subject, msgId string, data []byte) error
 }
 
 // Delivery 抽象独立回执控制通道的单条投递消息。
@@ -108,14 +108,14 @@ func (w *RelayWorker) RunOnce(ctx context.Context) (int, error) {
 	}
 	for _, item := range items {
 		sendCtx, cancel := context.WithTimeout(ctx, w.cfg.SendTimeout)
-		pubErr := w.pub.Publish(sendCtx, item.TargetSubject, item.ReceiptID, item.PayloadBytes)
+		pubErr := w.pub.Publish(sendCtx, item.TargetSubject, item.ReceiptId, item.PayloadBytes)
 		cancel()
 		if pubErr != nil {
 			delay := w.cfg.RetryBackoff * time.Duration(min(int(item.RetryCount)+1, 16))
-			_, _ = w.queue.MarkRetry(ctx, item.ReceiptID, item.ClaimToken, w.now().Add(delay), pubErr.Error())
+			_, _ = w.queue.MarkRetry(ctx, item.ReceiptId, item.ClaimToken, w.now().Add(delay), pubErr.Error())
 			continue
 		}
-		_, _ = w.queue.MarkSent(ctx, item.ReceiptID, item.ClaimToken, w.now())
+		_, _ = w.queue.MarkSent(ctx, item.ReceiptId, item.ClaimToken, w.now())
 	}
 	return len(items), nil
 }

@@ -28,8 +28,8 @@ type remoteDualPGConfig struct {
 }
 
 type businessOrder struct {
-	ID       string `gorm:"column:id;type:text;primaryKey"`
-	TenantID string `gorm:"column:tenant_id;type:text;not null"`
+	Id       string `gorm:"column:id;type:text;primaryKey"`
+	TenantId string `gorm:"column:tenant_id;type:text;not null"`
 	Status   string `gorm:"column:status;type:text;not null"`
 	Version  int64  `gorm:"column:version;type:bigint;not null"`
 }
@@ -138,7 +138,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg,
 		event.WithExtensionWhitelist("region"),
 	)
@@ -160,10 +160,10 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 		drainSignalCount(wakeup.C())
 
 		payload, err := json.Marshal(struct {
-			OrderID string `json:"order_id"`
+			OrderId string `json:"order_id"`
 			Status  string `json:"status"`
 		}{
-			OrderID: "ord-1001",
+			OrderId: "ord-1001",
 			Status:  "created",
 		})
 		if err != nil {
@@ -174,14 +174,14 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 			Scope: event.TenantScope("tenant_alpha"),
 			Aggregate: event.AggregateRef{
 				Type:    "app_order",
-				ID:      "console:ord-1001",
+				Id:      "console:ord-1001",
 				Version: 1,
 			},
 			Attribution: event.Attribution{
-				InvokeAppID: "gateway-web",
-				ActorUserID: "actor-7",
-				TraceID:     "0123456789abcdef0123456789abcdef",
-				SpanID:      "0123456789abcdef",
+				InvokeAppId: "gateway-web",
+				ActorUserId: "actor-7",
+				TraceId:     "0123456789abcdef0123456789abcdef",
+				SpanId:      "0123456789abcdef",
 			},
 			Extensions: map[string]string{
 				"region": "cn-northwest",
@@ -197,8 +197,8 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 				return err
 			}
 			order := businessOrder{
-				ID:       "ord-1001",
-				TenantID: "tenant_alpha",
+				Id:       "ord-1001",
+				TenantId: "tenant_alpha",
 				Status:   "created",
 				Version:  1,
 			}
@@ -224,14 +224,14 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 		}
 
 		var rec outbox.Record
-		if err := dbA.Where("id = ?", prepared.EventID).First(&rec).Error; err != nil {
+		if err := dbA.Where("id = ?", prepared.EventId).First(&rec).Error; err != nil {
 			t.Fatalf("load persisted outbox record: %v", err)
 		}
-		if rec.ID != prepared.EventID ||
+		if rec.Id != prepared.EventId ||
 			rec.Subject != prepared.Subject ||
 			rec.EventType != prepared.EventType ||
 			rec.AggregateType != prepared.AggregateType ||
-			rec.AggregateID != prepared.AggregateID ||
+			rec.AggregateId != prepared.AggregateId ||
 			rec.AggregateVersion != 1 ||
 			rec.Status != outbox.StatusPending ||
 			rec.ClaimToken != 0 ||
@@ -263,8 +263,8 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 				return err
 			}
 			order := businessOrder{
-				ID:       "ord-rollback",
-				TenantID: "tenant_alpha",
+				Id:       "ord-rollback",
+				TenantId: "tenant_alpha",
 				Status:   "pending",
 				Version:  1,
 			}
@@ -308,8 +308,8 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 				return err
 			}
 			if err := outerDB.Create(&businessOrder{
-				ID:       "ord-outer-1",
-				TenantID: "tenant_alpha",
+				Id:       "ord-outer-1",
+				TenantId: "tenant_alpha",
 				Status:   "created",
 				Version:  1,
 			}).Error; err != nil {
@@ -331,8 +331,8 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 					return err
 				}
 				if err := innerDB.Create(&businessOrder{
-					ID:       "ord-inner-dirty",
-					TenantID: "tenant_alpha",
+					Id:       "ord-inner-dirty",
+					TenantId: "tenant_alpha",
 					Status:   "dirty",
 					Version:  2,
 				}).Error; err != nil {
@@ -352,8 +352,8 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 
 			// 外层吞掉内层错误继续写业务并尝试返回 nil。
 			if err := outerDB.Create(&businessOrder{
-				ID:       "ord-outer-after-swallow",
-				TenantID: "tenant_alpha",
+				Id:       "ord-outer-after-swallow",
+				TenantId: "tenant_alpha",
 				Status:   "should-rollback",
 				Version:  3,
 			}).Error; err != nil {

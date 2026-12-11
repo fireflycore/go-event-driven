@@ -16,8 +16,8 @@ type appendConfig struct {
 type AppendOption func(*appendConfig) error
 
 // WithTenant 显式指定租户作用域事实。
-func WithTenant(tenantID string) AppendOption {
-	return WithScope(event.TenantScope(tenantID))
+func WithTenant(tenantId string) AppendOption {
+	return WithScope(event.TenantScope(tenantId))
 }
 
 // WithGlobalScope 显式声明全局作用域事实；禁止因缺租户自动降级为全局。
@@ -39,10 +39,10 @@ func WithScope(scope event.Scope) AppendOption {
 
 // WithAggregate 设置事件归属的聚合类型、完整隔离维度主键及事务内原子递增后的版本号。
 // 版本号由业务 data 层在同事务内产生，本库不替业务递增。
-func WithAggregate(aggregateType, aggregateID string, version uint64) AppendOption {
+func WithAggregate(aggregateType, aggregateId string, version uint64) AppendOption {
 	return func(c *appendConfig) error {
 		c.input.Aggregate.Type = aggregateType
-		c.input.Aggregate.ID = aggregateID
+		c.input.Aggregate.Id = aggregateId
 		c.input.Aggregate.Version = version
 		return nil
 	}
@@ -64,10 +64,10 @@ func WithBaseVersion(baseVersion uint64) AppendOption {
 	}
 }
 
-// WithEventID 显式指定规范 UUIDv7 事件 ID；未指定时自动生成。
-func WithEventID(eventID string) AppendOption {
+// WithEventId 显式指定规范 UUIDv7 事件 Id；未指定时自动生成。
+func WithEventId(eventId string) AppendOption {
 	return func(c *appendConfig) error {
-		c.input.EventID = eventID
+		c.input.EventId = eventId
 		return nil
 	}
 }
@@ -88,43 +88,43 @@ func WithAttribution(attr event.Attribution) AppendOption {
 	}
 }
 
-// WithInvokeAppID 设置触发本事实的上游调用方应用 ID（仅归因，与部署绑定 source_app_id 分列）。
-func WithInvokeAppID(appID string) AppendOption {
+// WithInvokeAppId 设置触发本事实的上游调用方应用 Id（仅归因，与部署绑定 source_app_id 分列）。
+func WithInvokeAppId(appId string) AppendOption {
 	return func(c *appendConfig) error {
-		c.input.Attribution.InvokeAppID = appID
+		c.input.Attribution.InvokeAppId = appId
 		return nil
 	}
 }
 
-// WithActorUserID 设置可信触发操作人 ID（仅归因，非授权凭证）。
-func WithActorUserID(userID string) AppendOption {
+// WithActorUserId 设置可信触发操作人 Id（仅归因，非授权凭证）。
+func WithActorUserId(userId string) AppendOption {
 	return func(c *appendConfig) error {
-		c.input.Attribution.ActorUserID = userID
+		c.input.Attribution.ActorUserId = userId
 		return nil
 	}
 }
 
-// WithTraceContext 设置 W3C Trace ID 与 Span ID。
-func WithTraceContext(traceID, spanID string) AppendOption {
+// WithTraceContext 设置 W3C Trace Id 与 Span Id。
+func WithTraceContext(traceId, spanId string) AppendOption {
 	return func(c *appendConfig) error {
-		c.input.Attribution.TraceID = traceID
-		c.input.Attribution.SpanID = spanID
+		c.input.Attribution.TraceId = traceId
+		c.input.Attribution.SpanId = spanId
 		return nil
 	}
 }
 
-// WithCorrelationID 设置跨步骤流程的全局关联 ID。
-func WithCorrelationID(correlationID string) AppendOption {
+// WithCorrelationId 设置跨步骤流程的全局关联 Id。
+func WithCorrelationId(correlationId string) AppendOption {
 	return func(c *appendConfig) error {
-		c.input.Attribution.CorrelationID = correlationID
+		c.input.Attribution.CorrelationId = correlationId
 		return nil
 	}
 }
 
-// WithCausationID 设置直接引发本事件的上游事件或命令 ID。
-func WithCausationID(causationID string) AppendOption {
+// WithCausationId 设置直接引发本事件的上游事件或命令 Id。
+func WithCausationId(causationId string) AppendOption {
 	return func(c *appendConfig) error {
-		c.input.Attribution.CausationID = causationID
+		c.input.Attribution.CausationId = causationId
 		return nil
 	}
 }

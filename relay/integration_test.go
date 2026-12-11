@@ -71,7 +71,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg)
 	if err != nil {
 		t.Fatalf("new builder: %v", err)
@@ -142,7 +142,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
-				ID:      "u-wake",
+				Id:      "u-wake",
 				Version: 1,
 			},
 		})
@@ -157,7 +157,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 
 		select {
 		case msg := <-deliveredCh:
-			if msg.EventID != prepared.EventID || msg.Subject != prepared.Subject || !bytes.Equal(msg.EnvelopeBytes, prepared.EnvelopeBytes) {
+			if msg.EventId != prepared.EventId || msg.Subject != prepared.Subject || !bytes.Equal(msg.EnvelopeBytes, prepared.EnvelopeBytes) {
 				t.Fatalf("delivered message mismatch: got %+v", msg)
 			}
 		case <-time.After(3 * time.Second):
@@ -174,7 +174,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 		var sentAt sql.NullTime
 		if err := sqlDB.QueryRowContext(ctx,
 			`SELECT status, claim_token, sent_at FROM sys_outbox WHERE id = $1`,
-			prepared.EventID,
+			prepared.EventId,
 		).Scan(&status, &claimToken, &sentAt); err != nil {
 			t.Fatalf("query sent row: %v", err)
 		}
@@ -220,12 +220,12 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 				t.Fatalf("worker %d ClaimBatch failed: %v", idx, errs[idx])
 			}
 			for _, rec := range results[idx] {
-				if _, dup := seen[rec.ID]; dup {
-					t.Fatalf("duplicate claim detected for id=%s", rec.ID)
+				if _, dup := seen[rec.Id]; dup {
+					t.Fatalf("duplicate claim detected for id=%s", rec.Id)
 				}
-				seen[rec.ID] = struct{}{}
-				if ok, err := queue.MarkSent(ctx, rec.ID, rec.ClaimToken, nowFn()); err != nil || !ok {
-					t.Fatalf("mark sent for %s failed: ok=%v err=%v", rec.ID, ok, err)
+				seen[rec.Id] = struct{}{}
+				if ok, err := queue.MarkSent(ctx, rec.Id, rec.ClaimToken, nowFn()); err != nil || !ok {
+					t.Fatalf("mark sent for %s failed: ok=%v err=%v", rec.Id, ok, err)
 				}
 			}
 		}
@@ -236,18 +236,18 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 
 	// 3. CAS Fencing 冲突：旧所有者租约过期被 B 接管并标 SENT，旧所有者回写失败/成功均被拒绝。
 	t.Run("stale owner CAS fencing rejected after lease takeover", func(t *testing.T) {
-		var targetID string
+		var targetId string
 		if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
-			id, err := event.NewEventID()
+			id, err := event.NewEventId()
 			if err != nil {
 				return err
 			}
-			targetID = id
+			targetId = id
 			return store.Append(
 				txCtx,
 				"lhdht.user.disabled.v1",
 				[]byte(`{"case":"fencing"}`),
-				outbox.WithEventID(id),
+				outbox.WithEventId(id),
 				outbox.WithTenant("t1"),
 				outbox.WithAggregate("user", "u-fence", 1),
 			)
@@ -257,34 +257,34 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 
 		// Worker A 领取（claim_token = 1, lease = 5s）。
 		batchA, err := queue.ClaimBatch(ctx, 5, 5*time.Second)
-		if err != nil || len(batchA) != 1 || batchA[0].ID != targetID || batchA[0].ClaimToken != 1 {
+		if err != nil || len(batchA) != 1 || batchA[0].Id != targetId || batchA[0].ClaimToken != 1 {
 			t.Fatalf("worker A claim unexpected: batch=%+v err=%v", batchA, err)
 		}
 
 		// 模拟 A 停顿超过 5s 租约，Worker B 接管（claim_token = 2）并成功标 SENT。
 		advance(10 * time.Second)
 		batchB, err := queue.ClaimBatch(ctx, 5, 30*time.Second)
-		if err != nil || len(batchB) != 1 || batchB[0].ID != targetID || batchB[0].ClaimToken != 2 {
+		if err != nil || len(batchB) != 1 || batchB[0].Id != targetId || batchB[0].ClaimToken != 2 {
 			t.Fatalf("worker B takeover unexpected: batch=%+v err=%v", batchB, err)
 		}
-		if ok, err := queue.MarkSent(ctx, targetID, batchB[0].ClaimToken, nowFn()); err != nil || !ok {
+		if ok, err := queue.MarkSent(ctx, targetId, batchB[0].ClaimToken, nowFn()); err != nil || !ok {
 			t.Fatalf("worker B MarkSent failed: ok=%v err=%v", ok, err)
 		}
 
 		// 停顿的 A 恢复后拿旧 claim_token=1 回写失败或成功均必须被 CAS 拒绝。
-		if _, owned, err := queue.MarkRetryOrDead(ctx, targetID, batchA[0].ClaimToken, nowFn().Add(time.Minute), 5, "stale failure"); err != nil || owned {
+		if _, owned, err := queue.MarkRetryOrDead(ctx, targetId, batchA[0].ClaimToken, nowFn().Add(time.Minute), 5, "stale failure"); err != nil || owned {
 			t.Fatalf("stale A MarkRetryOrDead must lose CAS: owned=%v err=%v", owned, err)
 		}
-		if owned, err := queue.MarkSent(ctx, targetID, batchA[0].ClaimToken, nowFn()); err != nil || owned {
+		if owned, err := queue.MarkSent(ctx, targetId, batchA[0].ClaimToken, nowFn()); err != nil || owned {
 			t.Fatalf("stale A MarkSent must lose CAS: owned=%v err=%v", owned, err)
 		}
-		if owned, err := queue.RenewLease(ctx, targetID, batchA[0].ClaimToken, 30*time.Second); err != nil || owned {
+		if owned, err := queue.RenewLease(ctx, targetId, batchA[0].ClaimToken, 30*time.Second); err != nil || owned {
 			t.Fatalf("stale A RenewLease must lose CAS: owned=%v err=%v", owned, err)
 		}
 
 		var status string
 		var claimToken int64
-		if err := sqlDB.QueryRowContext(ctx, `SELECT status, claim_token FROM sys_outbox WHERE id = $1`, targetID).Scan(&status, &claimToken); err != nil {
+		if err := sqlDB.QueryRowContext(ctx, `SELECT status, claim_token FROM sys_outbox WHERE id = $1`, targetId).Scan(&status, &claimToken); err != nil {
 			t.Fatalf("verify fencing row: %v", err)
 		}
 		if status != string(outbox.StatusSent) || claimToken != 2 {
@@ -294,26 +294,26 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 
 	// 4. DiscardNew 背压退避重试 -> 超限转 DEAD -> 安全清理仅删超期 SENT。
 	t.Run("DiscardNew backoff to DEAD and safe cleanup preserves PENDING SENDING DEAD", func(t *testing.T) {
-		var deadID, pendingID, sendingID string
+		var deadId, pendingId, sendingId string
 		for _, spec := range []struct {
 			dst  *string
 			name string
 		}{
 			{
-				dst:  &deadID,
+				dst:  &deadId,
 				name: "u-dead",
 			},
 			{
-				dst:  &pendingID,
+				dst:  &pendingId,
 				name: "u-pending",
 			},
 			{
-				dst:  &sendingID,
+				dst:  &sendingId,
 				name: "u-sending",
 			},
 		} {
 			if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
-				id, err := event.NewEventID()
+				id, err := event.NewEventId()
 				if err != nil {
 					return err
 				}
@@ -322,7 +322,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 					txCtx,
 					"lhdht.user.disabled.v1",
 					[]byte(`{"case":"lifecycle"}`),
-					outbox.WithEventID(id),
+					outbox.WithEventId(id),
 					outbox.WithTenant("t1"),
 					outbox.WithAggregate("user", spec.name, 1),
 				)
@@ -331,15 +331,15 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 			}
 		}
 
-		// 让 pendingID 推迟到未来避免被下面 Worker 抢占，sendingID 手动抢占保持 SENDING。
-		if _, err := sqlDB.ExecContext(ctx, `UPDATE sys_outbox SET next_retry_at = $1 WHERE id = $2`, nowFn().Add(24*time.Hour), pendingID); err != nil {
+		// 让 pendingId 推迟到未来避免被下面 Worker 抢占，sendingId 手动抢占保持 SENDING。
+		if _, err := sqlDB.ExecContext(ctx, `UPDATE sys_outbox SET next_retry_at = $1 WHERE id = $2`, nowFn().Add(24*time.Hour), pendingId); err != nil {
 			t.Fatalf("defer pending row: %v", err)
 		}
-		if _, err := sqlDB.ExecContext(ctx, `UPDATE sys_outbox SET status = 'SENDING', claim_token = 1, locked_until = $1 WHERE id = $2`, nowFn().Add(24*time.Hour), sendingID); err != nil {
+		if _, err := sqlDB.ExecContext(ctx, `UPDATE sys_outbox SET status = 'SENDING', claim_token = 1, locked_until = $1 WHERE id = $2`, nowFn().Add(24*time.Hour), sendingId); err != nil {
 			t.Fatalf("mark sending row: %v", err)
 		}
 
-		// 对 deadID 连续 2 次返回 ErrStreamFull（DiscardNew），应从 PENDING 重试一次后转 DEAD。
+		// 对 deadId 连续 2 次返回 ErrStreamFull（DiscardNew），应从 PENDING 重试一次后转 DEAD。
 		worker, err := relay.NewWorker(
 			queue,
 			relay.PublisherFunc(func(context.Context, relay.Message) error {

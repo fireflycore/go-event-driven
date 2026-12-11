@@ -39,8 +39,8 @@ func TestRemoteApplicationEventExecutionReceiptRoundTrip(t *testing.T) {
 			if err != nil {
 				return event.HandlerResult{}, err
 			}
-			return event.SucceededResult("APPLIED", "applied", env.AggregateID),
-				writeDB.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventID).Error
+			return event.SucceededResult("APPLIED", "applied", env.AggregateId),
+				writeDB.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventId).Error
 		}),
 	)
 	if err != nil {
@@ -58,10 +58,10 @@ func TestRemoteApplicationEventExecutionReceiptRoundTrip(t *testing.T) {
 		},
 	})
 	f.start(t, application)
-	eventID := f.publish(t, application)
-	f.waitReceipt(t, application, scope, eventID)
+	eventId := f.publish(t, application)
+	f.waitReceipt(t, application, scope, eventId)
 	var effects int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventID).Scan(&effects); err != nil || effects != 1 {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventId).Scan(&effects); err != nil || effects != 1 {
 		t.Fatalf("business effect: count=%d err=%v", effects, err)
 	}
 }
@@ -79,13 +79,13 @@ func TestRemoteApplicationReceiptRetryAndDuplicateAcrossInstances(t *testing.T) 
 			if err != nil {
 				return event.HandlerResult{}, err
 			}
-			if err := db.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventID).Error; err != nil {
+			if err := db.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventId).Error; err != nil {
 				return event.HandlerResult{}, err
 			}
 			if calls.Add(1) == 1 {
 				return event.HandlerResult{}, errors.New("temporary failure after business write")
 			}
-			return event.SucceededResult("APPLIED", "applied", env.AggregateID), nil
+			return event.SucceededResult("APPLIED", "applied", env.AggregateId), nil
 		}),
 	)
 	if err != nil {
@@ -105,20 +105,20 @@ func TestRemoteApplicationReceiptRetryAndDuplicateAcrossInstances(t *testing.T) 
 	first := f.application(t, "receipt-a", catalog, cfg)
 	second := f.application(t, "receipt-b", catalog, cfg)
 	f.start(t, first, second)
-	eventID := f.publish(t, first)
-	f.waitReceipt(t, first, scope, eventID)
-	sequence := f.duplicate(t, first, eventID)
+	eventId := f.publish(t, first)
+	f.waitReceipt(t, first, scope, eventId)
+	sequence := f.duplicate(t, first, eventId)
 	// A resolved retry record can suppress a duplicate before Inbox arbitration.
 	// Wait for the Broker acknowledgement rather than requiring another execution.
 	f.waitTransportAck(t, sequence)
 	var effects, receipts int
-	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventID).Scan(&effects); err != nil {
+	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventId).Scan(&effects); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1`, eventID).Scan(&receipts); err != nil {
+	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1`, eventId).Scan(&receipts); err != nil {
 		t.Fatal(err)
 	}
-	attempts, err := first.QueryExecutionAttempts(f.ctx, scope, eventID)
+	attempts, err := first.QueryExecutionAttempts(f.ctx, scope, eventId)
 	failed, succeeded := 0, 0
 	for _, attempt := range attempts {
 		if attempt.ExecutorInstance != "receipt-a" && attempt.ExecutorInstance != "receipt-b" {
@@ -150,14 +150,14 @@ func TestRemoteApplicationReceiptRecoveryAfterRestart(t *testing.T) {
 		if err != nil {
 			return event.HandlerResult{}, err
 		}
-		return event.SucceededResult("APPLIED", "applied", env.AggregateID), db.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventID).Error
+		return event.SucceededResult("APPLIED", "applied", env.AggregateId), db.Exec(`INSERT INTO it_receipt_effect VALUES (?)`, env.EventId).Error
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	publisherConfig := ApplicationConfig{Publisher: &PublishConfig{Stream: f.nats.Stream}}
 	before := f.application(t, "publisher-before", publisherCatalog, publisherConfig)
-	eventID := f.publish(t, before)
+	eventId := f.publish(t, before)
 	f.stop(t, before)
 	consumerConfig := ApplicationConfig{
 		Subscriptions: map[string]SubscriptionConfig{"probe": {Stream: f.nats.Stream, Consumer: f.nats.Consumer}},
@@ -168,12 +168,12 @@ func TestRemoteApplicationReceiptRecoveryAfterRestart(t *testing.T) {
 	f.start(t, publisher, executor)
 	f.wait(t, func() bool {
 		var sent int
-		if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1 AND status='SENT'`, eventID).Scan(&sent); err != nil {
+		if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1 AND status='SENT'`, eventId).Scan(&sent); err != nil {
 			t.Fatal(err)
 		}
 		return sent == 1
 	})
-	view, err := publisher.QueryPublication(f.ctx, eventID)
+	view, err := publisher.QueryPublication(f.ctx, eventId)
 	if err != nil || len(view.Receipts) != 0 || view.Publication.SourceInstance != "publisher-before" {
 		t.Fatalf("receipt should remain unread across restart: view=%+v err=%v", view, err)
 	}
@@ -184,11 +184,11 @@ func TestRemoteApplicationReceiptRecoveryAfterRestart(t *testing.T) {
 	restarted := f.application(t, "publisher-restarted", publisherCatalog, publisherConfig)
 	restartedExecutor := f.application(t, "executor-after", consumerCatalog, consumerConfig)
 	f.start(t, restarted, restartedExecutor)
-	f.waitReceipt(t, restarted, scope, eventID)
-	f.duplicate(t, restarted, eventID)
-	f.waitDuplicate(t, restarted, scope, eventID)
+	f.waitReceipt(t, restarted, scope, eventId)
+	f.duplicate(t, restarted, eventId)
+	f.waitDuplicate(t, restarted, scope, eventId)
 	var effects int
-	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventID).Scan(&effects); err != nil || effects != 1 {
+	if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventId).Scan(&effects); err != nil || effects != 1 {
 		t.Fatalf("restart reapplied business effect: count=%d err=%v", effects, err)
 	}
 }
@@ -250,8 +250,8 @@ func newReceiptFixture(t *testing.T) *receiptFixture {
 func (f *receiptFixture) application(t *testing.T, instance string, catalog *Catalog, cfg ApplicationConfig) *Application {
 	t.Helper()
 	cfg.Enabled, cfg.URL, cfg.CertDir = true, f.nats.URL, f.nats.CertDir
-	cfg.HomeRegion, cfg.InstanceID = "test", instance
-	application, err := NewApplication(cfg, &app.Config{Id: f.nats.ProviderAppID, Env: f.nats.Env}, f.manager, catalog, nil)
+	cfg.HomeRegion, cfg.InstanceId = "test", instance
+	application, err := NewApplication(cfg, &app.Config{Id: f.nats.ProviderAppId, Env: f.nats.Env}, f.manager, catalog, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,38 +283,38 @@ func (f *receiptFixture) stop(t *testing.T, applications ...*Application) {
 
 func (f *receiptFixture) publish(t *testing.T, application *Application) string {
 	t.Helper()
-	var eventID string
+	var eventId string
 	if err := f.manager.InRootTx(f.ctx, func(txCtx context.Context) error {
 		var err error
-		eventID, err = application.Publish(txCtx, f.descriptor.EventType, []byte(`{"probe":true}`),
+		eventId, err = application.Publish(txCtx, f.descriptor.EventType, []byte(`{"probe":true}`),
 			outbox.WithTenant("it_tenant"), outbox.WithAggregate("receipt_probe", "probe", 1))
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return eventID
+	return eventId
 }
 
-func (f *receiptFixture) waitReceipt(t *testing.T, application *Application, scope, eventID string) {
+func (f *receiptFixture) waitReceipt(t *testing.T, application *Application, scope, eventId string) {
 	t.Helper()
 	f.wait(t, func() bool {
-		view, err := application.QueryPublication(f.ctx, eventID)
+		view, err := application.QueryPublication(f.ctx, eventId)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(view.Receipts) == 1 {
 			r := view.Receipts[0]
-			if r.SubscriptionID != scope || r.Outcome != event.OutcomeSucceeded || r.ResultRevision != 1 {
+			if r.SubscriptionId != scope || r.Outcome != event.OutcomeSucceeded || r.ResultRevision != 1 {
 				t.Fatalf("unexpected received receipt: %+v", r)
 			}
 			var effects, sent int
-			if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventID).Scan(&effects); err != nil {
+			if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM it_receipt_effect WHERE event_id=$1`, eventId).Scan(&effects); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1 AND status='SENT'`, eventID).Scan(&sent); err != nil {
+			if err := f.db.QueryRowContext(f.ctx, `SELECT count(*) FROM sys_event_receipt_outbox WHERE event_id=$1 AND status='SENT'`, eventId).Scan(&sent); err != nil {
 				t.Fatal(err)
 			}
-			attempts, err := application.QueryExecutionAttempts(f.ctx, scope, eventID)
+			attempts, err := application.QueryExecutionAttempts(f.ctx, scope, eventId)
 			succeeded := 0
 			for _, attempt := range attempts {
 				if attempt.Status == inbox.AttemptStatusSucceeded {
@@ -333,9 +333,9 @@ func (f *receiptFixture) waitReceipt(t *testing.T, application *Application, sco
 	})
 }
 
-func (f *receiptFixture) duplicate(t *testing.T, application *Application, eventID string) uint64 {
+func (f *receiptFixture) duplicate(t *testing.T, application *Application, eventId string) uint64 {
 	t.Helper()
-	view, err := application.QueryPublication(f.ctx, eventID)
+	view, err := application.QueryPublication(f.ctx, eventId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,9 +344,9 @@ func (f *receiptFixture) duplicate(t *testing.T, application *Application, event
 		t.Fatal(err)
 	}
 	defer nc.Close()
-	// A different transport ID bypasses Broker deduplication, exercising the Inbox.
+	// A different transport Id bypasses Broker deduplication, exercising the Inbox.
 	ack, err := js.Publish(f.ctx, view.Publication.Subject, view.Publication.EnvelopeBytes,
-		jetstream.WithMsgID("duplicate-"+eventID), jetstream.WithExpectStream(f.nats.Stream))
+		jetstream.WithMsgID("duplicate-"+eventId), jetstream.WithExpectStream(f.nats.Stream))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,10 +373,10 @@ func (f *receiptFixture) waitTransportAck(t *testing.T, sequence uint64) {
 	})
 }
 
-func (f *receiptFixture) waitDuplicate(t *testing.T, application *Application, scope, eventID string) {
+func (f *receiptFixture) waitDuplicate(t *testing.T, application *Application, scope, eventId string) {
 	t.Helper()
 	f.wait(t, func() bool {
-		attempts, err := application.QueryExecutionAttempts(f.ctx, scope, eventID)
+		attempts, err := application.QueryExecutionAttempts(f.ctx, scope, eventId)
 		if err != nil {
 			t.Fatal(err)
 		}

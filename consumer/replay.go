@@ -26,9 +26,9 @@ func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) e
 	if err != nil {
 		return err
 	}
-	if rec.EventID != nil && *rec.EventID != "" && env.EventID != *rec.EventID {
+	if rec.EventId != nil && *rec.EventId != "" && env.EventId != *rec.EventId {
 		return fmt.Errorf("%w: replay envelope event_id %q != quarantine event_id %q",
-			event.ErrEnvelopeMismatch, env.EventID, *rec.EventID)
+			event.ErrEnvelopeMismatch, env.EventId, *rec.EventId)
 	}
 	route, ok := r.routes[env.EventType]
 	if !ok {
@@ -39,7 +39,7 @@ func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) e
 		targetScope = rec.ConsumerScope
 	}
 	if targetScope != rec.ConsumerScope {
-		if rec.LastCommandID == nil || *rec.LastCommandID == "" ||
+		if rec.LastCommandId == nil || *rec.LastCommandId == "" ||
 			(rec.ReasonCode != "UNBOUND_EVENT" && rec.ReasonCode != "DECODE_ERROR") {
 			return fmt.Errorf("%w: scope mapping requires an audited intake redrive", ErrInvalidBinding)
 		}

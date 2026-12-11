@@ -118,7 +118,7 @@ func TestExecutionAttemptsRollbackResultsAndDuplicatesPostgres(t *testing.T) {
 	if err != nil || !duplicate.Duplicate || duplicate.ResultRevision != 1 {
 		t.Fatalf("duplicate: %+v %v", duplicate, err)
 	}
-	attempts, err := inbox.ListAttempts(ctx, db, "billing.charge", env.EventID)
+	attempts, err := inbox.ListAttempts(ctx, db, "billing.charge", env.EventId)
 	if err != nil || len(attempts) != 4 {
 		t.Fatalf("attempts=%+v err=%v", attempts, err)
 	}
@@ -154,7 +154,7 @@ func TestQuarantineReceiptAtomicityAndRedriveRevisionPostgres(t *testing.T) {
 	}
 	input := quarantine.FailureInput{
 		ConsumerScope: "billing.charge",
-		EventID:       env.EventID,
+		EventId:       env.EventId,
 		OriginRef:     "test:events:1",
 		Subject:       "evt.dev.orders.order.created.v1._global",
 		RawPayload:    raw,
@@ -228,7 +228,7 @@ func TestQuarantineReceiptAtomicityAndRedriveRevisionPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	received, err := receiver.ListByEventID(ctx, env.EventID)
+	received, err := receiver.ListByEventId(ctx, env.EventId)
 	if err != nil || len(received) != 1 || received[0].ResultRevision != 2 || received[0].Outcome != event.OutcomeSucceeded {
 		t.Fatalf("late old receipt replaced recovery: %+v %v", received, err)
 	}
@@ -275,7 +275,7 @@ func TestExecutionExpiredOwnerCannotCommitAfterTakeoverPostgres(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE sys_inbox SET locked_until=now()-interval '1 second' WHERE event_id=$1`, env.EventID); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE sys_inbox SET locked_until=now()-interval '1 second' WHERE event_id=$1`, env.EventId); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := next.Process(ctx, env, func(txCtx context.Context, _ *event.Envelope) error {
@@ -296,7 +296,7 @@ func TestExecutionExpiredOwnerCannotCommitAfterTakeoverPostgres(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	records, err := inbox.QueryExecutions(ctx, db, inbox.ExecutionFilter{SubscriptionID: "billing.charge"})
+	records, err := inbox.QueryExecutions(ctx, db, inbox.ExecutionFilter{SubscriptionId: "billing.charge"})
 	if err != nil || len(records) != 1 || records[0].Status != inbox.StatusSucceeded || records[0].OwnerInstance != "new-instance" {
 		t.Fatalf("stale owner overwrote result: %+v %v", records, err)
 	}
@@ -325,7 +325,7 @@ func TestExecutionInterruptedHandlersLeaveDurableAttemptsPostgres(t *testing.T) 
 					if err != nil {
 						return err
 					}
-					if err := orm.Exec(`INSERT INTO it_execution_ledger VALUES (?)`, env.EventID).Error; err != nil {
+					if err := orm.Exec(`INSERT INTO it_execution_ledger VALUES (?)`, env.EventId).Error; err != nil {
 						return err
 					}
 					manager.AfterCommit(txCtx, func(context.Context) { hooks++ })
@@ -351,7 +351,7 @@ func TestExecutionInterruptedHandlersLeaveDurableAttemptsPostgres(t *testing.T) 
 			if panicked != (mode == "panic") || mode == "cancel" && !errors.Is(processErr, context.Canceled) {
 				t.Fatalf("unexpected interruption result: panic=%v err=%v", panicked, processErr)
 			}
-			attempts, err := inbox.ListAttempts(context.Background(), db, "billing.charge", env.EventID)
+			attempts, err := inbox.ListAttempts(context.Background(), db, "billing.charge", env.EventId)
 			want := inbox.AttemptStatusFailed
 			if mode == "goexit" {
 				want = inbox.AttemptStatusUncertain
@@ -402,7 +402,7 @@ func TestExecutionCommitUncertainPreservesCommittedSuccessPostgres(t *testing.T)
 	if !tx.IsCommitUncertain(err) {
 		t.Fatalf("expected uncertain observation: %v", err)
 	}
-	attempts, err := inbox.ListAttempts(context.Background(), db, "billing.charge", env.EventID)
+	attempts, err := inbox.ListAttempts(context.Background(), db, "billing.charge", env.EventId)
 	if err != nil || len(attempts) != 1 || attempts[0].Status != inbox.AttemptStatusSucceeded {
 		t.Fatalf("uncertain observer overwrote committed attempt: %+v %v", attempts, err)
 	}

@@ -12,7 +12,7 @@ func ValidateEnvelope(env *Envelope) error {
 	if env == nil {
 		return fmt.Errorf("%w: nil envelope", ErrInvalidPayload)
 	}
-	if err := ValidateEventID(env.EventID); err != nil {
+	if err := ValidateEventId(env.EventId); err != nil {
 		return err
 	}
 	if strings.TrimSpace(env.EventType) == "" || containsForbiddenSubjectChars(env.EventType) {
@@ -21,18 +21,18 @@ func ValidateEnvelope(env *Envelope) error {
 	if env.SpecVersion != SpecVersionV1 {
 		return fmt.Errorf("%w: expected %q, got %q", ErrInvalidSpecVersion, SpecVersionV1, env.SpecVersion)
 	}
-	if err := ValidateRouteSlot("source_app_id", env.SourceAppID); err != nil {
+	if err := ValidateRouteSlot("source_app_id", env.SourceAppId); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidProducerIdentity, err)
 	}
-	if env.TenantID != "" {
-		if err := ValidateTenantID(env.TenantID); err != nil {
+	if env.TenantId != "" {
+		if err := ValidateTenantId(env.TenantId); err != nil {
 			return err
 		}
 	}
 	if strings.TrimSpace(env.AggregateType) == "" || strings.ContainsAny(env.AggregateType, " \t\r\n") {
 		return fmt.Errorf("%w: aggregate_type is required without whitespace", ErrInvalidAggregate)
 	}
-	if strings.TrimSpace(env.AggregateID) == "" || strings.ContainsAny(env.AggregateID, " \t\r\n") {
+	if strings.TrimSpace(env.AggregateId) == "" || strings.ContainsAny(env.AggregateId, " \t\r\n") {
 		return fmt.Errorf("%w: aggregate_id is required without whitespace", ErrInvalidAggregate)
 	}
 	if err := ValidateAggregateVersion(env.AggregateVersion, false); err != nil {
@@ -45,12 +45,12 @@ func ValidateEnvelope(env *Envelope) error {
 		return fmt.Errorf("%w: occurred_at_ms=%d", ErrInvalidOccurredAt, env.OccurredAtMs)
 	}
 	if err := validateAttribution(Attribution{
-		InvokeAppID:   env.InvokeAppID,
-		ActorUserID:   env.ActorUserID,
-		TraceID:       env.TraceID,
-		SpanID:        env.SpanID,
-		CorrelationID: env.CorrelationID,
-		CausationID:   env.CausationID,
+		InvokeAppId:   env.InvokeAppId,
+		ActorUserId:   env.ActorUserId,
+		TraceId:       env.TraceId,
+		SpanId:        env.SpanId,
+		CorrelationId: env.CorrelationId,
+		CausationId:   env.CausationId,
 	}); err != nil {
 		return err
 	}
@@ -76,9 +76,9 @@ func ValidateEnvelopeBinding(env *Envelope, desc EventDescriptor, subject string
 	if env.EventType != desc.EventType {
 		return fmt.Errorf("%w: envelope event_type %q != descriptor %q", ErrEnvelopeMismatch, env.EventType, desc.EventType)
 	}
-	if env.SourceAppID != parts.ProviderAppID {
+	if env.SourceAppId != parts.ProviderAppId {
 		return fmt.Errorf("%w: envelope source_app_id %q != subject provider_app_id %q",
-			ErrEnvelopeMismatch, env.SourceAppID, parts.ProviderAppID)
+			ErrEnvelopeMismatch, env.SourceAppId, parts.ProviderAppId)
 	}
 	if parts.Domain != desc.Domain || parts.EventName != desc.EventName || parts.MajorVersion != desc.MajorVersion {
 		return fmt.Errorf("%w: subject route %s.%s.v%d != descriptor %s.%s.v%d",
@@ -88,16 +88,16 @@ func ValidateEnvelopeBinding(env *Envelope, desc EventDescriptor, subject string
 		return err
 	}
 	if parts.Scope.IsGlobal() {
-		if env.TenantID != "" {
-			return fmt.Errorf("%w: global subject cannot carry tenant_id %q", ErrEnvelopeMismatch, env.TenantID)
+		if env.TenantId != "" {
+			return fmt.Errorf("%w: global subject cannot carry tenant_id %q", ErrEnvelopeMismatch, env.TenantId)
 		}
-	} else if env.TenantID != parts.Scope.TenantID() {
-		return fmt.Errorf("%w: envelope tenant_id %q != subject tenant %q", ErrEnvelopeMismatch, env.TenantID, parts.Scope.TenantID())
+	} else if env.TenantId != parts.Scope.TenantId() {
+		return fmt.Errorf("%w: envelope tenant_id %q != subject tenant %q", ErrEnvelopeMismatch, env.TenantId, parts.Scope.TenantId())
 	}
 
 	return desc.ValidateAggregate(AggregateRef{
 		Type:        env.AggregateType,
-		ID:          env.AggregateID,
+		Id:          env.AggregateId,
 		Version:     env.AggregateVersion,
 		BaseVersion: env.BaseVersion,
 	})
@@ -139,7 +139,7 @@ func validateEnvelopeSubject(env *Envelope, subject string) error {
 	if err := validateEventTypeRoute(env.EventType, parts.Domain, parts.EventName, parts.MajorVersion); err != nil {
 		return fmt.Errorf("%w: %v", ErrEnvelopeMismatch, err)
 	}
-	if env.SourceAppID != parts.ProviderAppID || env.TenantID != parts.Scope.TenantID() {
+	if env.SourceAppId != parts.ProviderAppId || env.TenantId != parts.Scope.TenantId() {
 		return fmt.Errorf("%w: provider or tenant differs from subject", ErrEnvelopeMismatch)
 	}
 	return nil

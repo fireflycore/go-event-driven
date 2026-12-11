@@ -208,7 +208,7 @@ func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
 
 func (w *Worker) processRecord(ctx context.Context, rec Record) {
 	if rec.LockedUntil != nil && rec.LockedUntil.Sub(w.now().UTC()) <= w.cfg.ReplayTimeout {
-		owned, err := w.store.RenewRetryingLease(ctx, rec.ID, rec.ClaimToken, w.cfg.LeaseDuration)
+		owned, err := w.store.RenewRetryingLease(ctx, rec.Id, rec.ClaimToken, w.cfg.LeaseDuration)
 		if err != nil {
 			w.reportError(ctx, "renew_lease", err)
 			return
@@ -227,7 +227,7 @@ func (w *Worker) processRecord(ctx context.Context, rec Record) {
 	defer writeCancel()
 
 	if replayErr == nil {
-		owned, err := w.store.MarkRedriveSucceeded(writeCtx, rec.ID, rec.ClaimToken, rec.LastCommandID, w.now().UTC())
+		owned, err := w.store.MarkRedriveSucceeded(writeCtx, rec.Id, rec.ClaimToken, rec.LastCommandId, w.now().UTC())
 		if err != nil {
 			w.reportError(writeCtx, "mark_succeeded", err)
 			return
@@ -242,7 +242,7 @@ func (w *Worker) processRecord(ctx context.Context, rec Record) {
 		return
 	}
 
-	owned, err := w.store.MarkRedriveFailed(writeCtx, rec.ID, rec.ClaimToken, rec.LastCommandID, replayErr.Error())
+	owned, err := w.store.MarkRedriveFailed(writeCtx, rec.Id, rec.ClaimToken, rec.LastCommandId, replayErr.Error())
 	if err != nil {
 		w.reportError(writeCtx, "mark_failed", err)
 		return

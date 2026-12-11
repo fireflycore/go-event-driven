@@ -295,7 +295,7 @@ func (w *Worker) processRecord(ctx context.Context, rec outbox.ClaimedRecord) {
 	// 队尾记录临近租约到期时先以 claim_token CAS 续租；失去所有权则立刻停止推进。
 	remaining := rec.LockedUntil.Sub(w.now().UTC())
 	if remaining <= w.cfg.PublishTimeout {
-		owned, err := w.queue.RenewLease(ctx, rec.ID, rec.ClaimToken, w.cfg.LeaseDuration)
+		owned, err := w.queue.RenewLease(ctx, rec.Id, rec.ClaimToken, w.cfg.LeaseDuration)
 		if err != nil {
 			w.reportError(ctx, "renew_lease", err)
 			return
@@ -309,7 +309,7 @@ func (w *Worker) processRecord(ctx context.Context, rec outbox.ClaimedRecord) {
 
 	pubCtx, pubCancel := context.WithTimeout(ctx, w.cfg.PublishTimeout)
 	pubErr := w.publisher.Publish(pubCtx, Message{
-		EventID:       rec.ID,
+		EventId:       rec.Id,
 		Subject:       rec.Subject,
 		EventType:     rec.EventType,
 		EnvelopeBytes: bytes.Clone(rec.EnvelopeBytes),
@@ -321,7 +321,7 @@ func (w *Worker) processRecord(ctx context.Context, rec outbox.ClaimedRecord) {
 	defer writeCancel()
 
 	if pubErr == nil {
-		owned, err := w.queue.MarkSent(writeCtx, rec.ID, rec.ClaimToken, w.now().UTC())
+		owned, err := w.queue.MarkSent(writeCtx, rec.Id, rec.ClaimToken, w.now().UTC())
 		if err != nil {
 			w.reportError(writeCtx, "mark_sent", err)
 			return
@@ -340,7 +340,7 @@ func (w *Worker) processRecord(ctx context.Context, rec outbox.ClaimedRecord) {
 	nextRetryAt := w.now().UTC().Add(w.backoff.NextDelay(nextAttempt))
 	finalStatus, owned, err := w.queue.MarkRetryOrDead(
 		writeCtx,
-		rec.ID,
+		rec.Id,
 		rec.ClaimToken,
 		nextRetryAt,
 		w.cfg.MaxRetries,

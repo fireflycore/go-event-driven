@@ -160,13 +160,13 @@ func TestPublisherVerifyBindingAndErrorClassification(t *testing.T) {
 	client.streamErr = nil
 	client.streamInfo = validInfo
 
-	// 4. 正常发布携带 EventID 与 ExpectedStream 选项并原样传递 EnvelopeBytes。
-	id, err := event.NewEventID()
+	// 4. 正常发布携带 EventId 与 ExpectedStream 选项并原样传递 EnvelopeBytes。
+	id, err := event.NewEventId()
 	if err != nil {
-		t.Fatalf("NewEventID failed: %v", err)
+		t.Fatalf("NewEventId failed: %v", err)
 	}
 	msg := relay.Message{
-		EventID:       id,
+		EventId:       id,
 		Subject:       "evt.it_m1.firefly_it.user.disabled.v1.tenant1",
 		EventType:     "lhdht.user.disabled.v1",
 		EnvelopeBytes: []byte(`{"spec_version":"1.0"}`),

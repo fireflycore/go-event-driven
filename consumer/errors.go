@@ -15,7 +15,7 @@ var (
 	// ErrInvalidConfig 表示 Consumer Runner 配置非法。
 	ErrInvalidConfig = errors.New("consumer: invalid config")
 
-	// ErrInvalidBinding 表示订阅路由绑定缺少必需字段（例如 AllowedEnv / AllowedSourceAppIDs / Handler）。
+	// ErrInvalidBinding 表示订阅路由绑定缺少必需字段（例如 AllowedEnv / AllowedSourceAppIds / Handler）。
 	ErrInvalidBinding = errors.New("consumer: invalid route binding")
 
 	// ErrDuplicateBinding 表示同一 event_type 在同一 Runner 中重复绑定。

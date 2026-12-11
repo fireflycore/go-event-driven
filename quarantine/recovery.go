@@ -132,7 +132,7 @@ func (s *PGStore) MarkRedriveSucceeded(
 	ctx context.Context,
 	id string,
 	claimToken int64,
-	commandID *string,
+	commandId *string,
 	resolvedAt time.Time,
 ) (bool, error) {
 	if s == nil || s.db == nil {
@@ -184,7 +184,7 @@ func (s *PGStore) MarkRedriveSucceeded(
 		return false, nil
 	}
 
-	if commandID != nil && *commandID != "" {
+	if commandId != nil && *commandId != "" {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sys_event_quarantine_command
 			SET execution_status = 'SUCCEEDED',
@@ -192,7 +192,7 @@ func (s *PGStore) MarkRedriveSucceeded(
 			    completed_at = $1
 			WHERE id = $2`,
 			resolvedAt,
-			*commandID,
+			*commandId,
 		); err != nil {
 			return false, fmt.Errorf("quarantine: update succeeded command audit: %w", err)
 		}
@@ -209,7 +209,7 @@ func (s *PGStore) MarkRedriveFailed(
 	ctx context.Context,
 	id string,
 	claimToken int64,
-	commandID *string,
+	commandId *string,
 	lastErr string,
 ) (bool, error) {
 	if s == nil || s.db == nil {
@@ -260,7 +260,7 @@ func (s *PGStore) MarkRedriveFailed(
 		return false, nil
 	}
 
-	if commandID != nil && *commandID != "" {
+	if commandId != nil && *commandId != "" {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sys_event_quarantine_command
 			SET execution_status = 'FAILED',
@@ -269,7 +269,7 @@ func (s *PGStore) MarkRedriveFailed(
 			WHERE id = $3`,
 			detail,
 			now,
-			*commandID,
+			*commandId,
 		); err != nil {
 			return false, fmt.Errorf("quarantine: update failed command audit: %w", err)
 		}

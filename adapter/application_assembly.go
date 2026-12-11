@@ -86,7 +86,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		if err != nil {
 			return err
 		}
-		publisher, err = natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(config.Publisher.Stream, "evt."+identity.Env+"."+identity.ServiceAppID+"."))
+		publisher, err = natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(config.Publisher.Stream, "evt."+identity.Env+"."+identity.ServiceAppId+"."))
 		if err != nil {
 			return err
 		}
@@ -114,7 +114,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		if err != nil {
 			return err
 		}
-		a.outbox, err = NewOutboxAdapter(store, WithExpectedServiceAppID(identity.ServiceAppID))
+		a.outbox, err = NewOutboxAdapter(store, WithExpectedServiceAppId(identity.ServiceAppId))
 		if err != nil {
 			return err
 		}
@@ -124,8 +124,8 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 	var receiptWakeup *outbox.WakeupSignal
 	receiptOpts := inbox.ReceiptOptions{
 		Env:              identity.Env,
-		ExecutorService:  identity.ServiceAppID,
-		ExecutorInstance: identity.InstanceID,
+		ExecutorService:  identity.ServiceAppId,
+		ExecutorInstance: identity.InstanceId,
 		ExecutorRegion:   identity.HomeRegion,
 	}
 	if config.Receipt != nil && config.Receipt.PublishStream != "" {
@@ -154,8 +154,8 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		receiptOpts = inbox.ReceiptOptions{
 			Enabled:          true,
 			Env:              identity.Env,
-			ExecutorService:  identity.ServiceAppID,
-			ExecutorInstance: identity.InstanceID,
+			ExecutorService:  identity.ServiceAppId,
+			ExecutorInstance: identity.InstanceId,
 			ExecutorRegion:   identity.HomeRegion,
 			NotifyRelay:      receiptWakeup.Notify,
 		}
@@ -176,7 +176,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		}))
 		rcptReceiver, err := receipt.NewReceiverWorker(&natsReceiptSource{pull: rcptPull}, a.receiptStore, receipt.ReceiverConfig{
 			ExpectedEnv:     identity.Env,
-			ExpectedService: identity.ServiceAppID,
+			ExpectedService: identity.ServiceAppId,
 		}, catalog.receiptObserver)
 		if err != nil {
 			return err
@@ -236,7 +236,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 			return err
 		}
 		options = append(options, WithPrecheck("consumer."+group, applicationConsumerPrecheck(pulls[group], catalog.registry, bindings)))
-		intakeScope := subscription.intakeScope(identity.ServiceAppID, group)
+		intakeScope := subscription.intakeScope(identity.ServiceAppId, group)
 		runnerOpts := []consumer.RunnerOption{
 			consumer.WithQuarantine(quarantineStore, consumer.DefaultQuarantineConfig(intakeScope)),
 			consumer.WithHooks(NewConsumerHooks(log, metrics)),
@@ -291,9 +291,9 @@ type natsReceiptPublisher struct {
 	pub *natsjs.Publisher
 }
 
-func (p *natsReceiptPublisher) Publish(ctx context.Context, subject, msgID string, data []byte) error {
+func (p *natsReceiptPublisher) Publish(ctx context.Context, subject, msgId string, data []byte) error {
 	return p.pub.Publish(ctx, relay.Message{
-		EventID:       msgID,
+		EventId:       msgId,
 		Subject:       subject,
 		EnvelopeBytes: data,
 	})

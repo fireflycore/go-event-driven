@@ -51,7 +51,7 @@ func (s *stubQuarantineIntake) RecordBusinessFailure(
 		shouldTerm = true
 	}
 	return quarantine.FailureDecision{
-		RecordID:      "q-rec",
+		RecordId:      "q-rec",
 		Status:        status,
 		FailureCount:  int32(s.recordCalls),
 		ShouldTermAck: shouldTerm,
@@ -68,7 +68,7 @@ func (s *stubQuarantineIntake) QuarantineImmediately(_ context.Context, in quara
 		return s.quarantineResult, nil
 	}
 	return quarantine.FailureDecision{
-		RecordID:      "q-poison",
+		RecordId:      "q-poison",
 		Status:        quarantine.StatusQuarantined,
 		FailureCount:  1,
 		ShouldTermAck: true,
@@ -94,7 +94,7 @@ func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg)
 	if err != nil {
 		t.Fatalf("new builder: %v", err)
@@ -103,7 +103,7 @@ func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",
-			ID:      "u1",
+			Id:      "u1",
 			Version: 1,
 		},
 	})
@@ -180,7 +180,7 @@ func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 		t.Fatalf("poison message must Term after QUARANTINED commits: ack=%v term=%v nak=%v",
 			poisonOK.acked, poisonOK.termed, poisonOK.naked)
 	}
-	if intake.lastInput.ReasonCode != "DECODE_ERROR" || intake.lastInput.EventID != "" {
+	if intake.lastInput.ReasonCode != "DECODE_ERROR" || intake.lastInput.EventId != "" {
 		t.Fatalf("unexpected poison quarantine input: %+v", intake.lastInput)
 	}
 
@@ -229,7 +229,7 @@ func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 	callsBeforeTakeover := handlerCalls
 	intake.checkResult = quarantine.TakeoverCheck{
 		Found:        true,
-		RecordID:     "q-rec",
+		RecordId:     "q-rec",
 		Status:       quarantine.StatusQuarantined,
 		AlreadyTaken: true,
 	}

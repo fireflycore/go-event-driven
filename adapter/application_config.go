@@ -20,8 +20,8 @@ type ApplicationConfig struct {
 	CertDir string `json:"cert_dir"`
 	// HomeRegion 为当前应用所属的权威主地区标识（跨地区单权威模式）。
 	HomeRegion string `json:"home_region,omitempty"`
-	// InstanceID 为当前应用运行实例标识（覆盖默认实例名）。
-	InstanceID string `json:"instance_id,omitempty"`
+	// InstanceId 为当前应用运行实例标识（覆盖默认实例名）。
+	InstanceId string `json:"instance_id,omitempty"`
 	// Publisher 为发布侧共享 Outbox 与 Relay 绑定的 Stream/角色配置。
 	Publisher *PublishConfig `json:"publisher,omitempty"`
 	// Subscriptions 按订阅组名映射预建 Stream 与 durable pull consumer 配置。
@@ -125,7 +125,7 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 		if config.IntakeScope != "" && strings.ContainsAny(config.IntakeScope, " \t\r\n") {
 			return fmt.Errorf("%w: invalid intake_scope", ErrInvalidConfig)
 		}
-		intake := config.intakeScope(identity.ServiceAppID, group)
+		intake := config.intakeScope(identity.ServiceAppId, group)
 		if previous, exists := intakes[intake]; exists {
 			return fmt.Errorf("%w: groups %q and %q share an intake scope", ErrInvalidConfig, previous, group)
 		}
@@ -159,11 +159,11 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 	return nil
 }
 
-func (c SubscriptionConfig) intakeScope(appID, group string) string {
+func (c SubscriptionConfig) intakeScope(appId, group string) string {
 	if c.IntakeScope != "" {
 		return c.IntakeScope
 	}
-	return appID + "." + group + ".intake"
+	return appId + "." + group + ".intake"
 }
 
 func validateCredentialRole(role, fallback string) error {

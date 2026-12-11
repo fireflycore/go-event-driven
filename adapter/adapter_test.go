@@ -38,7 +38,7 @@ func TestProducerIdentityFromAppConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProducerIdentityFromAppConfig failed: %v", err)
 	}
-	if id.Env != "prod" || id.ServiceAppID != "lhdht_user" {
+	if id.Env != "prod" || id.ServiceAppId != "lhdht_user" {
 		t.Fatalf("unexpected identity: %+v", id)
 	}
 
@@ -73,14 +73,14 @@ func TestAttributionFromContextAndServiceAppMatch(t *testing.T) {
 	}
 	ctx := service.WithContext(context.Background(), scNoInvoke)
 	attr := AttributionFromContext(ctx)
-	if attr.InvokeAppID != "" {
-		t.Fatalf("InvokeAppID must NOT fall back to UserContext.AppId, got %q", attr.InvokeAppID)
+	if attr.InvokeAppId != "" {
+		t.Fatalf("InvokeAppId must NOT fall back to UserContext.AppId, got %q", attr.InvokeAppId)
 	}
-	if attr.ActorUserID != "user-101" {
-		t.Fatalf("expected ActorUserID=user-101, got %q", attr.ActorUserID)
+	if attr.ActorUserId != "user-101" {
+		t.Fatalf("expected ActorUserId=user-101, got %q", attr.ActorUserId)
 	}
-	if attr.TraceID != "0123456789abcdef0123456789abcdef" || attr.SpanID != "0123456789abcdef" {
-		t.Fatalf("expected fallback TraceContext snapshot, got trace=%q span=%q", attr.TraceID, attr.SpanID)
+	if attr.TraceId != "0123456789abcdef0123456789abcdef" || attr.SpanId != "0123456789abcdef" {
+		t.Fatalf("expected fallback TraceContext snapshot, got trace=%q span=%q", attr.TraceId, attr.SpanId)
 	}
 
 	// 3. 活动 OTel Span 优先级高于 service.Context.TraceContext 入口快照。
@@ -107,12 +107,12 @@ func TestAttributionFromContextAndServiceAppMatch(t *testing.T) {
 	attr = AttributionFromContext(spanCtx)
 	span.End()
 
-	if attr.InvokeAppID != "lhdht_gateway" || attr.ActorUserID != "user-202" {
+	if attr.InvokeAppId != "lhdht_gateway" || attr.ActorUserId != "user-202" {
 		t.Fatalf("unexpected attribution: %+v", attr)
 	}
-	if attr.TraceID != activeSC.TraceID().String() || attr.SpanID != activeSC.SpanID().String() {
+	if attr.TraceId != activeSC.TraceID().String() || attr.SpanId != activeSC.SpanID().String() {
 		t.Fatalf("expected active span trace/span (%s/%s), got (%s/%s)",
-			activeSC.TraceID(), activeSC.SpanID(), attr.TraceID, attr.SpanID)
+			activeSC.TraceID(), activeSC.SpanID(), attr.TraceId, attr.SpanId)
 	}
 
 	// 4. VerifyServiceAppMatch 校验部署身份一致与不一致拒绝。
@@ -151,7 +151,7 @@ func (f *fakeOutbox) Append(txCtx context.Context, eventType string, payload []b
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",
-			ID:      "app1:u1",
+			Id:      "app1:u1",
 			Version: 1,
 		},
 	}
@@ -184,7 +184,7 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 	builder, err := event.NewBuilder(
 		event.ProducerIdentity{
 			Env:          "it_m1",
-			ServiceAppID: "lhdht_user",
+			ServiceAppId: "lhdht_user",
 		},
 		reg,
 	)
@@ -197,7 +197,7 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 	}
 	adapter, err := NewOutboxAdapter(
 		base,
-		WithExpectedServiceAppID("lhdht_user"),
+		WithExpectedServiceAppId("lhdht_user"),
 		WithOutboxTracer(tp.Tracer(TracerName)),
 	)
 	if err != nil {
@@ -225,7 +225,7 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 		t.Fatalf("expected ErrServiceAppMismatch, got %v", err)
 	}
 
-	// 2. 正常调用 OutboxAdapter.Append 生成 Producer Span 并写入归因与 TraceID/SpanID。
+	// 2. 正常调用 OutboxAdapter.Append 生成 Producer Span 并写入归因与 TraceId/SpanId。
 	if err := adapter.Append(baseCtx, "lhdht.user.disabled.v1", []byte(`{"secret":"payload-must-not-be-in-span"}`)); err != nil {
 		t.Fatalf("adapter.Append failed: %v", err)
 	}
@@ -233,11 +233,11 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 		t.Fatalf("expected txCtx value preserved through OutboxAdapter")
 	}
 	env := base.lastPrepared.Envelope
-	if env.InvokeAppID != "lhdht_gateway" || env.ActorUserID != "actor-7" {
+	if env.InvokeAppId != "lhdht_gateway" || env.ActorUserId != "actor-7" {
 		t.Fatalf("unexpected envelope attribution: %+v", env)
 	}
-	if env.TraceID == "" || env.SpanID == "" {
-		t.Fatalf("expected non-empty TraceID/SpanID in envelope, got %+v", env)
+	if env.TraceId == "" || env.SpanId == "" {
+		t.Fatalf("expected non-empty TraceId/SpanId in envelope, got %+v", env)
 	}
 	if strings.Contains(string(base.lastPrepared.EnvelopeBytes), "do-not-leak-session") {
 		t.Fatalf("envelope must never contain UserContext.Session")
@@ -245,12 +245,12 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 
 	// 3. 消费端经 WrapTransactionalHandler 创建新 Root Consumer Span，并通过 Span Link 关联生产者 Span。
 	var seenTxVal any
-	var consumerTraceID trace.TraceID
+	var consumerTraceId trace.TraceID
 	wrapped, err := WrapTransactionalHandler(
 		"user.projection.sync",
 		func(txCtx context.Context, got *event.Envelope) error {
 			seenTxVal = txCtx.Value(txKey{})
-			consumerTraceID = trace.SpanContextFromContext(txCtx).TraceID()
+			consumerTraceId = trace.SpanContextFromContext(txCtx).TraceID()
 			return nil
 		},
 		WithConsumerTracer(tp.Tracer(TracerName)),
@@ -285,7 +285,7 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 	if consSpan.SpanContext.TraceID() == prodSpan.SpanContext.TraceID() {
 		t.Fatalf("consumer span must start a new trace root rather than sharing producer trace directly")
 	}
-	if consumerTraceID != consSpan.SpanContext.TraceID() {
+	if consumerTraceId != consSpan.SpanContext.TraceID() {
 		t.Fatalf("handler ctx trace_id mismatch")
 	}
 	if len(consSpan.Links) != 1 {
@@ -395,27 +395,27 @@ func TestMetricsAndHooks(t *testing.T) {
 	// 触发三类 Hooks 计数器与日志桥接。
 	rh := NewRelayHooks(srvLog, m)
 	rh.OnPublished(context.Background(), outbox.ClaimedRecord{
-		ID:        "evt-1",
+		Id:        "evt-1",
 		EventType: "lhdht.user.disabled.v1",
 	})
 	rh.OnDead(context.Background(), outbox.ClaimedRecord{
-		ID:        "evt-2",
+		Id:        "evt-2",
 		EventType: "lhdht.user.disabled.v1",
 	}, errors.New("discard_new"))
 
 	ch := NewConsumerHooks(srvLog, m)
 	ch.OnProcessed(context.Background(), &event.Envelope{
 		EventType:   "lhdht.user.disabled.v1",
-		SourceAppID: "lhdht_user",
+		SourceAppId: "lhdht_user",
 	}, nil)
 	ch.OnQuarantined(context.Background(), nil, quarantine.FailureDecision{
-		RecordID: "q-1",
+		RecordId: "q-1",
 		Status:   quarantine.StatusQuarantined,
 	}, errors.New("poison"))
 
 	qh := NewQuarantineWorkerHooks(srvLog, m)
 	qh.OnResolved(context.Background(), quarantine.Record{
-		ID:            "q-1",
+		Id:            "q-1",
 		ConsumerScope: "user.sync",
 	})
 

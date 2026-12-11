@@ -11,7 +11,7 @@ const (
 	SubjectPrefix = "evt"
 
 	// GlobalScopeToken 为全局事实在 Subject 第七槽位使用的保留标记。
-	// 合法租户 ID 禁止以下划线开头或使用 global/_global，从而在语法上与全局保留标记显式隔离。
+	// 合法租户 Id 禁止以下划线开头或使用 global/_global，从而在语法上与全局保留标记显式隔离。
 	GlobalScopeToken = "_global"
 )
 
@@ -30,14 +30,14 @@ const (
 // Scope 表示显式声明的事件事实作用域。
 type Scope struct {
 	kind     ScopeKind
-	tenantID string
+	tenantId string
 }
 
-// TenantScope 构造租户作用域。tenantID 将在校验阶段接受白名单与保留词检查。
-func TenantScope(tenantID string) Scope {
+// TenantScope 构造租户作用域。tenantId 将在校验阶段接受白名单与保留词检查。
+func TenantScope(tenantId string) Scope {
 	return Scope{
 		kind:     ScopeTenant,
-		tenantID: tenantID,
+		tenantId: tenantId,
 	}
 }
 
@@ -51,12 +51,12 @@ func GlobalScope() Scope {
 // Kind 返回作用域类型。
 func (s Scope) Kind() ScopeKind { return s.kind }
 
-// TenantID 返回租户 ID（全局作用域返回空字符串）。
-func (s Scope) TenantID() string {
+// TenantId 返回租户 Id（全局作用域返回空字符串）。
+func (s Scope) TenantId() string {
 	if s.kind != ScopeTenant {
 		return ""
 	}
-	return s.tenantID
+	return s.tenantId
 }
 
 // IsGlobal 返回是否为显式全局作用域。
@@ -70,7 +70,7 @@ func (s Scope) Validate() error {
 	case ScopeGlobal:
 		return nil
 	case ScopeTenant:
-		return ValidateTenantID(s.tenantID)
+		return ValidateTenantId(s.tenantId)
 	default:
 		return fmt.Errorf("%w: unknown scope kind %d", ErrScopeRequired, s.kind)
 	}
@@ -84,14 +84,14 @@ func (s Scope) SubjectToken() (string, error) {
 	if s.kind == ScopeGlobal {
 		return GlobalScopeToken, nil
 	}
-	return s.tenantID, nil
+	return s.tenantId, nil
 }
 
 // SubjectParts 表示固定七槽位 Subject 的结构化组成部分：
 // evt.<env>.<provider_app_id>.<domain>.<event_name>.<v1>.<tenant_id_or_global>
 type SubjectParts struct {
 	Env           string
-	ProviderAppID string
+	ProviderAppId string
 	Domain        string
 	EventName     string
 	MajorVersion  uint32
@@ -103,7 +103,7 @@ func BuildSubject(parts SubjectParts) (string, error) {
 	if err := ValidateRouteSlot("env", parts.Env); err != nil {
 		return "", err
 	}
-	if err := ValidateRouteSlot("provider_app_id", parts.ProviderAppID); err != nil {
+	if err := ValidateRouteSlot("provider_app_id", parts.ProviderAppId); err != nil {
 		return "", err
 	}
 	if err := ValidateRouteSlot("domain", parts.Domain); err != nil {
@@ -123,7 +123,7 @@ func BuildSubject(parts SubjectParts) (string, error) {
 	return fmt.Sprintf("%s.%s.%s.%s.%s.v%d.%s",
 		SubjectPrefix,
 		parts.Env,
-		parts.ProviderAppID,
+		parts.ProviderAppId,
 		parts.Domain,
 		parts.EventName,
 		parts.MajorVersion,
@@ -168,7 +168,7 @@ func ParseSubject(raw string) (SubjectParts, error) {
 	if tokens[6] == GlobalScopeToken {
 		scope = GlobalScope()
 	} else {
-		if err := ValidateTenantID(tokens[6]); err != nil {
+		if err := ValidateTenantId(tokens[6]); err != nil {
 			return SubjectParts{}, fmt.Errorf("%w: %v", ErrInvalidSubject, err)
 		}
 		scope = TenantScope(tokens[6])
@@ -176,7 +176,7 @@ func ParseSubject(raw string) (SubjectParts, error) {
 
 	return SubjectParts{
 		Env:           tokens[1],
-		ProviderAppID: tokens[2],
+		ProviderAppId: tokens[2],
 		Domain:        tokens[3],
 		EventName:     tokens[4],
 		MajorVersion:  majorVersion,
@@ -210,30 +210,30 @@ func ValidateRouteSlot(slotName, value string) error {
 	return nil
 }
 
-// ValidateTenantID 校验租户 ID 合法性。
+// ValidateTenantId 校验租户 Id 合法性。
 // 拒绝空值、点号、通配符、空白、以下划线开头以及保留词 global / _global。
-func ValidateTenantID(tenantID string) error {
-	if tenantID == "" {
-		return fmt.Errorf("%w: empty tenant_id", ErrInvalidTenantID)
+func ValidateTenantId(tenantId string) error {
+	if tenantId == "" {
+		return fmt.Errorf("%w: empty tenant_id", ErrInvalidTenantId)
 	}
-	if len(tenantID) > 128 {
-		return fmt.Errorf("%w: tenant_id exceeds 128 chars", ErrInvalidTenantID)
+	if len(tenantId) > 128 {
+		return fmt.Errorf("%w: tenant_id exceeds 128 chars", ErrInvalidTenantId)
 	}
-	lower := strings.ToLower(tenantID)
+	lower := strings.ToLower(tenantId)
 	if lower == GlobalScopeToken || lower == "global" {
-		return fmt.Errorf("%w: %q is reserved for global scope", ErrInvalidTenantID, tenantID)
+		return fmt.Errorf("%w: %q is reserved for global scope", ErrInvalidTenantId, tenantId)
 	}
-	for i := 0; i < len(tenantID); i++ {
-		c := tenantID[i]
+	for i := 0; i < len(tenantId); i++ {
+		c := tenantId[i]
 		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 		if i == 0 {
 			if !isAlphaNum {
-				return fmt.Errorf("%w: tenant_id must start with [A-Za-z0-9], got %q", ErrInvalidTenantID, tenantID)
+				return fmt.Errorf("%w: tenant_id must start with [A-Za-z0-9], got %q", ErrInvalidTenantId, tenantId)
 			}
 			continue
 		}
 		if !isAlphaNum && c != '_' && c != '-' {
-			return fmt.Errorf("%w: tenant_id contains disallowed character %q in %q", ErrInvalidTenantID, c, tenantID)
+			return fmt.Errorf("%w: tenant_id contains disallowed character %q in %q", ErrInvalidTenantId, c, tenantId)
 		}
 	}
 	return nil

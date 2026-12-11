@@ -22,7 +22,7 @@ type NATSConfig struct {
 	Stream             string
 	Consumer           string
 	Env                string
-	ProviderAppID      string
+	ProviderAppId      string
 	Publisher          natsjs.ClientConfig
 	Subscriber         natsjs.ClientConfig
 }
@@ -32,7 +32,7 @@ type natsSettings struct {
 	Stream             string `json:"stream"`
 	Consumer           string `json:"consumer"`
 	Env                string `json:"env"`
-	ProviderAppID      string `json:"provider_app_id"`
+	ProviderAppId      string `json:"provider_app_id"`
 	CertDir            string `json:"cert_dir"`
 	ServerName         string `json:"server_name"`
 	ReceiptStream      string `json:"receipt_stream"`
@@ -57,7 +57,7 @@ func LoadNATS(t *testing.T, roles ...string) NATSConfig {
 		URL:                address,
 		Stream:             required(t, "nats.stream", input.Stream),
 		Env:                optional(input.Env, "test"),
-		ProviderAppID:      optional(input.ProviderAppID, "test_app"),
+		ProviderAppId:      optional(input.ProviderAppId, "test_app"),
 		CertDir:            testconfig.Path(directory, required(t, "nats.cert_dir", input.CertDir)),
 		ReceiptStream:      strings.TrimSpace(input.ReceiptStream),
 		ReceiptConsumer:    strings.TrimSpace(input.ReceiptConsumer),

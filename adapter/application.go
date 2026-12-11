@@ -64,8 +64,8 @@ func NewApplication(config ApplicationConfig, appConfig *app.Config, manager *tx
 	if err != nil {
 		return nil, err
 	}
-	if config.InstanceID != "" {
-		identity.InstanceID = config.InstanceID
+	if config.InstanceId != "" {
+		identity.InstanceId = config.InstanceId
 	}
 	if config.HomeRegion != "" {
 		identity.HomeRegion = config.HomeRegion
@@ -90,7 +90,7 @@ func (a *Application) Publish(txCtx context.Context, eventType string, payload [
 	if _, allowed := a.publications[eventType]; !allowed {
 		return "", fmt.Errorf("%w: event %q is not declared for publication", ErrInvalidConfig, eventType)
 	}
-	return a.outbox.AppendWithID(txCtx, eventType, payload, options...)
+	return a.outbox.AppendWithId(txCtx, eventType, payload, options...)
 }
 
 // Append 在当前活跃 gormx 业务事务中写入已声明发布事件。
@@ -100,17 +100,17 @@ func (a *Application) Append(ctx context.Context, eventType string, payload []by
 }
 
 // QueryPublication 按 event_id 查询持久化发布记录及已归集的订阅回执。
-func (a *Application) QueryPublication(ctx context.Context, eventID string) (PublicationView, error) {
+func (a *Application) QueryPublication(ctx context.Context, eventId string) (PublicationView, error) {
 	if a == nil || a.sqlDB == nil {
 		return PublicationView{}, fmt.Errorf("%w: application event storage is not enabled", ErrInvalidConfig)
 	}
-	pub, err := outbox.GetByEventID(ctx, a.sqlDB, eventID)
+	pub, err := outbox.GetByEventId(ctx, a.sqlDB, eventId)
 	if err != nil {
 		return PublicationView{}, err
 	}
 	var receipts []receipt.ReceivedRecord
 	if a.receiptStore != nil {
-		receipts, err = a.receiptStore.ListByEventID(ctx, eventID)
+		receipts, err = a.receiptStore.ListByEventId(ctx, eventId)
 		if err != nil {
 			return PublicationView{}, err
 		}
@@ -131,11 +131,11 @@ func (a *Application) QueryExecutions(ctx context.Context, filter inbox.Executio
 }
 
 // QueryExecutionAttempts 查询指定订阅与事件的全部独立尝试记录。
-func (a *Application) QueryExecutionAttempts(ctx context.Context, subscriptionID, eventID string) ([]inbox.AttemptRecord, error) {
+func (a *Application) QueryExecutionAttempts(ctx context.Context, subscriptionId, eventId string) ([]inbox.AttemptRecord, error) {
 	if a == nil || a.sqlDB == nil {
 		return nil, fmt.Errorf("%w: application event storage is not enabled", ErrInvalidConfig)
 	}
-	return inbox.ListAttempts(ctx, a.sqlDB, subscriptionID, eventID)
+	return inbox.ListAttempts(ctx, a.sqlDB, subscriptionId, eventId)
 }
 
 // Run 等待应用事件运行时退出并回收所有资源。

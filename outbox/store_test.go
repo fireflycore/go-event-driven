@@ -212,7 +212,7 @@ func newTestBuilder(t *testing.T) *event.Builder {
 	fixedNow := time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC)
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg,
 		event.WithExtensionWhitelist("region"),
 		event.WithClock(func() time.Time {
@@ -300,8 +300,8 @@ func TestStoreAppendCommitRollbackAndNestedRollbackOnly(t *testing.T) {
 					rawPayload,
 					outbox.WithTenant("tenant_1"),
 					outbox.WithAggregate("app_user", "console:u1", 12),
-					outbox.WithInvokeAppID("web-console"),
-					outbox.WithActorUserID("admin-1"),
+					outbox.WithInvokeAppId("web-console"),
+					outbox.WithActorUserId("admin-1"),
 					outbox.WithExtension("region", "cn-northwest"),
 				)
 			}); err != nil {
@@ -505,7 +505,7 @@ func TestStoreRejectsNoTxCrossDBExpiredAndTamperedPrepared(t *testing.T) {
 		Scope: event.TenantScope("tenant_1"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
-			ID:      "console:u1",
+			Id:      "console:u1",
 			Version: 1,
 		},
 	})

@@ -50,8 +50,8 @@ const (
 type Record struct {
 	// ConsumerScope 为逻辑订阅职责标识（复合主键之一）。
 	ConsumerScope string `gorm:"column:consumer_scope;type:text;primaryKey"`
-	// EventID 为事件唯一标识（复合主键之一）。
-	EventID string `gorm:"column:event_id;type:uuid;primaryKey"`
+	// EventId 为事件唯一标识（复合主键之一）。
+	EventId string `gorm:"column:event_id;type:uuid;primaryKey"`
 	// EventType 为消费的逻辑事件类型名。
 	EventType string `gorm:"column:event_type;type:text;not null;default:''"`
 	// HandlerMode 为处理器执行模式（TRANSACTIONAL / EFFECT）。
@@ -89,8 +89,8 @@ type Record struct {
 	RequestDigest *string `gorm:"column:request_digest;type:text"`
 	// EffectRequest 为持久化外部请求快照（EffectHandler 专用）。
 	EffectRequest []byte `gorm:"column:effect_request;type:bytea"`
-	// EffectPortID 为目标外部副作用端口标识（EffectHandler 专用）。
-	EffectPortID *string `gorm:"column:effect_port_id;type:text"`
+	// EffectPortId 为目标外部副作用端口标识（EffectHandler 专用）。
+	EffectPortId *string `gorm:"column:effect_port_id;type:text"`
 	// EffectSchemaVersion 为外部请求结构版本（EffectHandler 专用）。
 	EffectSchemaVersion *int32 `gorm:"column:effect_schema_version;type:integer"`
 	// RecoveryPolicy 为未明结果时的恢复策略（EffectHandler 专用）。
@@ -119,12 +119,12 @@ const (
 
 // AttemptRecord 映射 sys_event_execution_attempt，保留实际执行实例、地区、错误与耗时。
 type AttemptRecord struct {
-	// ID 为尝试记录唯一标识（UUID 主键）。
-	ID string `gorm:"column:id;type:uuid;primaryKey"`
+	// Id 为尝试记录唯一标识（UUID 主键）。
+	Id string `gorm:"column:id;type:uuid;primaryKey"`
 	// ConsumerScope 为所属逻辑订阅标识。
 	ConsumerScope string `gorm:"column:consumer_scope;type:text;not null"`
-	// EventID 为所属事件标识。
-	EventID string `gorm:"column:event_id;type:uuid;not null"`
+	// EventId 为所属事件标识。
+	EventId string `gorm:"column:event_id;type:uuid;not null"`
 	// AttemptNo 为订阅内递增尝试序号。
 	AttemptNo int32 `gorm:"column:attempt_no;type:integer;not null"`
 	// ClaimToken 为本次尝试持有的租约令牌。
@@ -149,8 +149,8 @@ func (AttemptRecord) TableName() string { return AttemptTableName }
 
 // ExecutionFilter 描述按订阅、状态与时间范围查询执行记录的条件。
 type ExecutionFilter struct {
-	// SubscriptionID 为可选逻辑订阅标识精确过滤条件。
-	SubscriptionID string
+	// SubscriptionId 为可选逻辑订阅标识精确过滤条件。
+	SubscriptionId string
 	// Statuses 为可选执行状态集合过滤条件。
 	Statuses []Status
 	// From 为可选更新时间下界（含）。
@@ -180,9 +180,9 @@ func QueryExecutions(ctx context.Context, db *sql.DB, filter ExecutionFilter) ([
 	var where []string
 	var args []any
 	argIdx := 1
-	if strings.TrimSpace(filter.SubscriptionID) != "" {
+	if strings.TrimSpace(filter.SubscriptionId) != "" {
 		where = append(where, fmt.Sprintf("consumer_scope = $%d", argIdx))
-		args = append(args, filter.SubscriptionID)
+		args = append(args, filter.SubscriptionId)
 		argIdx++
 	}
 	if len(filter.Statuses) > 0 {
@@ -229,7 +229,7 @@ func QueryExecutions(ctx context.Context, db *sql.DB, filter ExecutionFilter) ([
 		var mode, status string
 		var lu, pa sql.NullTime
 		if err := rows.Scan(
-			&rec.ConsumerScope, &rec.EventID, &rec.EventType, &mode, &status,
+			&rec.ConsumerScope, &rec.EventId, &rec.EventType, &mode, &status,
 			&rec.ResultRevision, &rec.ResultCode, &rec.ResultSummary, &rec.ResultRef,
 			&rec.ClaimToken, &rec.OwnerInstance, &rec.OwnerRegion, &lu, &pa,
 			&rec.LastError, &rec.CreatedAt, &rec.UpdatedAt,
@@ -252,7 +252,7 @@ func QueryExecutions(ctx context.Context, db *sql.DB, filter ExecutionFilter) ([
 }
 
 // ListAttempts 查询指定订阅与事件的全部尝试记录（按尝试序号升序）。
-func ListAttempts(ctx context.Context, db *sql.DB, subscriptionID, eventID string) ([]AttemptRecord, error) {
+func ListAttempts(ctx context.Context, db *sql.DB, subscriptionId, eventId string) ([]AttemptRecord, error) {
 	if db == nil {
 		return nil, errors.New("inbox: nil sql.DB")
 	}
@@ -266,7 +266,7 @@ func ListAttempts(ctx context.Context, db *sql.DB, subscriptionID, eventID strin
 		FROM sys_event_execution_attempt
 		WHERE consumer_scope = $1 AND event_id = $2
 		ORDER BY attempt_no ASC
-	`, subscriptionID, eventID)
+	`, subscriptionId, eventId)
 	if err != nil {
 		return nil, fmt.Errorf("inbox: list attempts: %w", err)
 	}
@@ -278,7 +278,7 @@ func ListAttempts(ctx context.Context, db *sql.DB, subscriptionID, eventID strin
 		var status string
 		var finished sql.NullTime
 		if err := rows.Scan(
-			&rec.ID, &rec.ConsumerScope, &rec.EventID, &rec.AttemptNo, &rec.ClaimToken,
+			&rec.Id, &rec.ConsumerScope, &rec.EventId, &rec.AttemptNo, &rec.ClaimToken,
 			&rec.ExecutorInstance, &rec.ExecutorRegion, &status, &rec.ErrorMessage,
 			&rec.StartedAt, &finished, &rec.DurationMs,
 		); err != nil {

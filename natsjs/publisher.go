@@ -58,7 +58,7 @@ func (c PublisherConfig) Validate() error {
 }
 
 // Publisher 是实现 relay.Publisher 的受控 NATS JetStream 发布适配器。
-// 发布强制携带 Nats-Msg-Id=EventID 与 Nats-Expected-Stream，并等待服务端 PubAck。
+// 发布强制携带 Nats-Msg-Id=EventId 与 Nats-Expected-Stream，并等待服务端 PubAck。
 type Publisher struct {
 	client          streamClient
 	cfg             PublisherConfig
@@ -151,7 +151,7 @@ func (p *Publisher) Publish(ctx context.Context, msg relay.Message) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := event.ValidateEventID(msg.EventID); err != nil {
+	if err := event.ValidateEventId(msg.EventId); err != nil {
 		return err
 	}
 	if err := p.validateSubject(msg.Subject); err != nil {
@@ -169,7 +169,7 @@ func (p *Publisher) Publish(ctx context.Context, msg relay.Message) error {
 		ctx,
 		msg.Subject,
 		msg.EnvelopeBytes,
-		jetstream.WithMsgID(msg.EventID),
+		jetstream.WithMsgID(msg.EventId),
 		jetstream.WithExpectStream(p.cfg.StreamName),
 	)
 	if err != nil {

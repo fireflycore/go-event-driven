@@ -133,7 +133,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		t.Fatalf("connect NATS consumer: %v", err)
 	}
 
-	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppID)
+	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
 	natsPub, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
@@ -145,7 +145,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 
 	// 5. 装配事件契约、adapter.OutboxAdapter、Relay、Consumer（带 Trace Link）、Quarantine 与 Metrics。
 	identity, err := adapter.ProducerIdentityFromAppConfig(&app.Config{
-		Id:  cfg.ProviderAppID,
+		Id:  cfg.ProviderAppId,
 		Env: cfg.Env,
 	})
 	if err != nil {
@@ -180,7 +180,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	}
 	bridgedOutbox, err := adapter.NewOutboxAdapter(
 		rawOutbox,
-		adapter.WithExpectedServiceAppID(identity.ServiceAppID),
+		adapter.WithExpectedServiceAppId(identity.ServiceAppId),
 		adapter.WithOutboxTracer(tp.Tracer(adapter.TracerName)),
 	)
 	if err != nil {
@@ -234,12 +234,12 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		t.Fatalf("relay.NewWorker: %v", err)
 	}
 
-	targetEventID, err := event.NewEventID()
+	targetEventId, err := event.NewEventId()
 	if err != nil {
-		t.Fatalf("NewEventID: %v", err)
+		t.Fatalf("NewEventId: %v", err)
 	}
-	tenantID := fmt.Sprintf("gm_%d", time.Now().UTC().UnixNano())
-	aggKey := fmt.Sprintf("%s:user-9001", identity.ServiceAppID)
+	tenantId := fmt.Sprintf("gm_%d", time.Now().UTC().UnixNano())
+	aggKey := fmt.Sprintf("%s:user-9001", identity.ServiceAppId)
 	consumerScope := "it.microbridge.user.projection"
 
 	var consumedMu sync.Mutex
@@ -268,14 +268,14 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 				    status = EXCLUDED.status,
 				    updated_at = EXCLUDED.updated_at
 				WHERE it_microbridge_user_projection.version < EXCLUDED.version`,
-				env.AggregateID,
+				env.AggregateId,
 				int64(env.AggregateVersion),
 				payload.Status,
 				time.Now().UTC(),
 			).Error; err != nil {
 				return err
 			}
-			if env.EventID == targetEventID {
+			if env.EventId == targetEventId {
 				consumedMu.Lock()
 				copyEnv := *env
 				consumedEnv = &copyEnv
@@ -295,7 +295,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 			baseProcessed(ctx, env, delivery)
 		}
 		// 只在业务/Inbox 提交及 ACK 后通知测试，不能用 Handler 返回前的信号推断提交。
-		if env.EventID == targetEventID {
+		if env.EventId == targetEventId {
 			select {
 			case processedCh <- struct{}{}:
 			default:
@@ -403,13 +403,13 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	// 7. 模拟带已验签 service.Context + 上游 RPC Span 的业务事务写入 Outbox。
 	rpcCtx, rpcSpan := tp.Tracer("rpc-server").Start(ctx, "UserService.DisableUser")
 	rpcCtx = service.WithContext(rpcCtx, &service.Context{
-		ServiceAppId: identity.ServiceAppID,
+		ServiceAppId: identity.ServiceAppId,
 		InvokeAppId:  "lhdht_gateway",
 		UserContext: &service.UserContext{
 			Session:  "top-secret-session-never-publish",
 			UserId:   "operator-9001",
 			AppId:    "web_console",
-			TenantId: tenantID,
+			TenantId: tenantId,
 		},
 	})
 
@@ -418,10 +418,10 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 			txCtx,
 			eventType,
 			[]byte(`{"status":"DISABLED"}`),
-			outbox.WithEventID(targetEventID),
-			outbox.WithTenant(tenantID),
+			outbox.WithEventId(targetEventId),
+			outbox.WithTenant(tenantId),
 			outbox.WithAggregate("app_user", aggKey, 1),
-			outbox.WithCorrelationID("corr-9001"),
+			outbox.WithCorrelationId("corr-9001"),
 		)
 	})
 	rpcSpan.End()
@@ -433,7 +433,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	select {
 	case <-processedCh:
 	case <-time.After(15 * time.Second):
-		t.Fatalf("timed out waiting for bridged E2E event %s", targetEventID)
+		t.Fatalf("timed out waiting for bridged E2E event %s", targetEventId)
 	}
 
 	consumedMu.Lock()
@@ -442,19 +442,19 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	if gotEnv == nil {
 		t.Fatalf("expected consumed envelope")
 	}
-	if gotEnv.SourceAppID != identity.ServiceAppID || gotEnv.InvokeAppID != "lhdht_gateway" || gotEnv.ActorUserID != "operator-9001" {
+	if gotEnv.SourceAppId != identity.ServiceAppId || gotEnv.InvokeAppId != "lhdht_gateway" || gotEnv.ActorUserId != "operator-9001" {
 		t.Fatalf("unexpected attribution on consumed envelope: %+v", gotEnv)
 	}
-	if gotEnv.CorrelationID != "corr-9001" {
-		t.Fatalf("expected caller CorrelationID preserved, got %q", gotEnv.CorrelationID)
+	if gotEnv.CorrelationId != "corr-9001" {
+		t.Fatalf("expected caller CorrelationId preserved, got %q", gotEnv.CorrelationId)
 	}
-	if gotEnv.TraceID == "" || gotEnv.SpanID == "" {
-		t.Fatalf("expected W3C TraceID/SpanID propagated in envelope, got %+v", gotEnv)
+	if gotEnv.TraceId == "" || gotEnv.SpanId == "" {
+		t.Fatalf("expected W3C TraceId/SpanId propagated in envelope, got %+v", gotEnv)
 	}
 
 	// 核验数据库中原始 envelope_bytes 绝不含 Session。
 	var storedBytes []byte
-	if err := sqlDB.QueryRowContext(ctx, `SELECT envelope_bytes FROM sys_outbox WHERE id = $1`, targetEventID).Scan(&storedBytes); err != nil {
+	if err := sqlDB.QueryRowContext(ctx, `SELECT envelope_bytes FROM sys_outbox WHERE id = $1`, targetEventId).Scan(&storedBytes); err != nil {
 		t.Fatalf("query stored outbox bytes: %v", err)
 	}
 	if strings.Contains(string(storedBytes), "top-secret-session-never-publish") {
@@ -481,7 +481,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		}
 		if s.SpanKind == trace.SpanKindConsumer && s.Name == "event.consume "+eventType {
 			for _, attr := range s.Attributes {
-				if attr.Key == "messaging.message.id" && attr.Value.AsString() == targetEventID {
+				if attr.Key == "messaging.message.id" && attr.Value.AsString() == targetEventId {
 					consSpan = s
 					break
 				}
@@ -489,7 +489,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		}
 	}
 	if prodSpan == nil || consSpan == nil {
-		t.Fatalf("expected both producer and consumer spans for %s; recorded=%d", targetEventID, len(spans))
+		t.Fatalf("expected both producer and consumer spans for %s; recorded=%d", targetEventId, len(spans))
 	}
 	if consSpan.Parent.IsValid() {
 		t.Fatalf("consumer span must be new root, got parent %+v", consSpan.Parent)
@@ -501,15 +501,15 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	}
 
 	// 10. 额外种入 1 条 UNKNOWN inbox 与 1 条 DEAD outbox，验证 6 项 M1 OTel 指标实测采集。
-	unknownEvtID, _ := event.NewEventID()
-	deadEvtID, _ := event.NewEventID()
+	unknownEvtId, _ := event.NewEventId()
+	deadEvtId, _ := event.NewEventId()
 	now := time.Now().UTC()
 	if _, err := sqlDB.ExecContext(ctx, `
 		INSERT INTO sys_inbox (
 			consumer_scope, event_id, handler_mode, status, claim_token, created_at, updated_at,
 			effect_key, request_digest, effect_request, effect_port_id, effect_schema_version, recovery_policy
 		) VALUES ($1, $2, 'EFFECT', 'UNKNOWN', 1, $3, $3, 'eff-1', 'digest-1', '\x01', 'smtp.v1', 1, 'PAUSE_FOR_VERIFICATION')`,
-		consumerScope, unknownEvtID, now,
+		consumerScope, unknownEvtId, now,
 	); err != nil {
 		t.Fatalf("seed UNKNOWN inbox row: %v", err)
 	}
@@ -518,7 +518,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 			id, subject, event_type, aggregate_type, aggregate_id, aggregate_version,
 			envelope_bytes, status, claim_token, retry_count, next_retry_at, last_error, created_at
 		) VALUES ($1, $2, $3, 'app_user', 'dead-key', 1, $4, 'DEAD', 1, 3, $5, 'simulated dead', $5)`,
-		deadEvtID, "evt.it_m1.firefly_it.microbridge.bridge_test.v1.global", eventType, storedBytes, now,
+		deadEvtId, "evt.it_m1.firefly_it.microbridge.bridge_test.v1.global", eventType, storedBytes, now,
 	); err != nil {
 		t.Fatalf("seed DEAD outbox row: %v", err)
 	}

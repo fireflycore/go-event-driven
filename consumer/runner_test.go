@@ -66,7 +66,7 @@ func (s *stubSource) Fetch(context.Context, int, time.Duration) ([]consumer.Deli
 // 轻量内存 SQL stub，仅用于离线验证 Runner 路由/身份/门控/ACK 与 NAK 分支。
 type stubSQLState struct {
 	mu                        sync.Mutex
-	scope, eventID, eventType string
+	scope, eventId, eventType string
 	token                     int64
 }
 type stubSQLConnector struct{ state *stubSQLState }
@@ -93,7 +93,7 @@ func (c stubSQLConn) ExecContext(_ context.Context, q string, args []driver.Name
 	defer c.state.mu.Unlock()
 	if strings.Contains(q, "INSERT INTO sys_inbox") && len(args) >= 3 {
 		c.state.scope, _ = args[0].Value.(string)
-		c.state.eventID, _ = args[1].Value.(string)
+		c.state.eventId, _ = args[1].Value.(string)
 		c.state.eventType, _ = args[2].Value.(string)
 		c.state.token = 0
 	}
@@ -114,7 +114,7 @@ func (c stubSQLConn) QueryContext(_ context.Context, q string, _ []driver.NamedV
 	if strings.Contains(q, "sys_inbox") {
 		return &stubQueryRows{
 			cols:   []string{"consumer_scope", "event_id", "event_type", "handler_mode", "status", "claim_token", "result_revision"},
-			values: []driver.Value{c.state.scope, c.state.eventID, c.state.eventType, "TRANSACTIONAL", "PROCESSING", c.state.token, int64(0)},
+			values: []driver.Value{c.state.scope, c.state.eventId, c.state.eventType, "TRANSACTIONAL", "PROCESSING", c.state.token, int64(0)},
 		}, nil
 	}
 	return stubSQLRows{}, nil
@@ -347,7 +347,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg)
 	if err != nil {
 		t.Fatalf("new builder: %v", err)
@@ -407,7 +407,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",
-			ID:      "u1",
+			Id:      "u1",
 			Version: 1,
 		},
 	})
@@ -432,7 +432,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 	// 2. 不受信任的来源/环境拒绝并 NakWithDelay，绝不 ACK。
 	untrustedBuilder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "prod",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg)
 	if err != nil {
 		t.Fatalf("untrusted builder: %v", err)
@@ -441,7 +441,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",
-			ID:      "u1",
+			Id:      "u1",
 			Version: 2,
 		},
 	})

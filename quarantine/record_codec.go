@@ -40,14 +40,14 @@ type rowScanner interface {
 
 func scanQuarantineRecord(r rowScanner) (Record, error) {
 	var rec Record
-	var eventID, lastCmdID sql.NullString
+	var eventId, lastCmdId sql.NullString
 	var status string
 	var lockedUntil, nextRetryAt, resolvedAt sql.NullTime
 	if err := r.Scan(
-		&rec.ID,
+		&rec.Id,
 		&rec.ConsumerScope,
 		&rec.RecoveryKey,
-		&eventID,
+		&eventId,
 		&rec.OriginRef,
 		&rec.Subject,
 		&rec.RawPayload,
@@ -60,7 +60,7 @@ func scanQuarantineRecord(r rowScanner) (Record, error) {
 		&lockedUntil,
 		&nextRetryAt,
 		&rec.LastError,
-		&lastCmdID,
+		&lastCmdId,
 		&rec.CreatedAt,
 		&rec.UpdatedAt,
 		&resolvedAt,
@@ -69,13 +69,13 @@ func scanQuarantineRecord(r rowScanner) (Record, error) {
 		return Record{}, err
 	}
 	rec.Status = Status(status)
-	if eventID.Valid {
-		v := eventID.String
-		rec.EventID = &v
+	if eventId.Valid {
+		v := eventId.String
+		rec.EventId = &v
 	}
-	if lastCmdID.Valid {
-		v := lastCmdID.String
-		rec.LastCommandID = &v
+	if lastCmdId.Valid {
+		v := lastCmdId.String
+		rec.LastCommandId = &v
 	}
 	if lockedUntil.Valid {
 		t := lockedUntil.Time

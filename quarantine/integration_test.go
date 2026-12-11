@@ -127,7 +127,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "it_m1",
-		ServiceAppID: "firefly_it",
+		ServiceAppId: "firefly_it",
 	}, reg)
 	if err != nil {
 		t.Fatalf("NewBuilder: %v", err)
@@ -177,7 +177,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 						ON CONFLICT (aggregate_id) DO UPDATE
 						SET applied_cnt = it_q_projections.applied_cnt + 1,
 						    version = GREATEST(it_q_projections.version, EXCLUDED.version)`,
-						env.AggregateID,
+						env.AggregateId,
 						ver,
 					).Error
 				},
@@ -201,7 +201,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
-				ID:      "outer-rollback",
+				Id:      "outer-rollback",
 				Version: 1,
 			},
 		})
@@ -234,7 +234,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		if err := sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM it_q_projections WHERE aggregate_id = 'outer-rollback'`).Scan(&rows); err != nil || rows != 0 {
 			t.Fatalf("outer business write did not roll back: rows=%d err=%v", rows, err)
 		}
-		if err := sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM sys_inbox WHERE event_id = $1`, prepared.EventID).Scan(&rows); err != nil || rows != 0 {
+		if err := sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM sys_inbox WHERE event_id = $1`, prepared.EventId).Scan(&rows); err != nil || rows != 0 {
 			t.Fatalf("rejected delivery wrote inbox: rows=%d err=%v", rows, err)
 		}
 	})
@@ -245,7 +245,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
-				ID:      "u-retry-ok",
+				Id:      "u-retry-ok",
 				Version: 1,
 			},
 		})
@@ -290,7 +290,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			ConsumerScope: "authz.user_projection",
 			Status:        quarantine.StatusResolved,
 		})
-		if err != nil || len(list) != 1 || list[0].RecoveryKey != "event:"+prepared.EventID {
+		if err != nil || len(list) != 1 || list[0].RecoveryKey != "event:"+prepared.EventId {
 			t.Fatalf("expected RETRY_PENDING resolved in tx, got list=%+v err=%v", list, err)
 		}
 	})
@@ -344,10 +344,10 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 
 		// 人工审计处置 MARK_RESOLVED + 幂等键验证。
 		cmd, err := qStore.MarkResolvedByAudit(ctx, quarantine.AuditResolveRequest{
-			QuarantineID:          records[0].ID,
+			QuarantineId:          records[0].Id,
 			CommandIdempotencyKey: "audit-close-poison-1",
 			ExpectedClaimToken:    records[0].ClaimToken,
-			ActorUserID:           "ops-reviewer",
+			ActorUserId:           "ops-reviewer",
 			Reason:                "confirmed malformed test message",
 		})
 		if err != nil || cmd.Action != quarantine.CommandActionMarkResolved || cmd.ExecutionStatus != quarantine.CommandExecutionSucceeded {
@@ -355,13 +355,13 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		}
 		// 相同幂等键与相同参数重试幂等返回原命令。
 		cmdDup, err := qStore.MarkResolvedByAudit(ctx, quarantine.AuditResolveRequest{
-			QuarantineID:          records[0].ID,
+			QuarantineId:          records[0].Id,
 			CommandIdempotencyKey: "audit-close-poison-1",
 			ExpectedClaimToken:    records[0].ClaimToken,
-			ActorUserID:           "ops-reviewer",
+			ActorUserId:           "ops-reviewer",
 			Reason:                "confirmed malformed test message",
 		})
-		if err != nil || cmdDup.ID != cmd.ID {
+		if err != nil || cmdDup.Id != cmd.Id {
 			t.Fatalf("idempotent audit command mismatch: cmd=%+v err=%v", cmdDup, err)
 		}
 	})
@@ -372,7 +372,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
-				ID:      "u-redrive-crash",
+				Id:      "u-redrive-crash",
 				Version: 5,
 			},
 		})
@@ -409,10 +409,10 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 
 		// 过期 token 提交重驱必须 CAS 拒绝。
 		if _, err := qStore.RequestRedrive(ctx, quarantine.RedriveRequest{
-			QuarantineID:          qRec.ID,
+			QuarantineId:          qRec.Id,
 			CommandIdempotencyKey: "bad-token-cmd",
 			ExpectedClaimToken:    99,
-			ActorUserID:           "ops-admin",
+			ActorUserId:           "ops-admin",
 			Reason:                "wrong token",
 		}); !errors.Is(err, quarantine.ErrCommandCASConflict) {
 			t.Fatalf("expected ErrCommandCASConflict, got %v", err)
@@ -420,10 +420,10 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 
 		// 第一次审批重驱（此时 failMode 仍为 1）：Worker 执行失败后应退回 QUARANTINED 且不循环自动重放。
 		cmd1, err := qStore.RequestRedrive(ctx, quarantine.RedriveRequest{
-			QuarantineID:          qRec.ID,
+			QuarantineId:          qRec.Id,
 			CommandIdempotencyKey: "redrive-cmd-1",
 			ExpectedClaimToken:    qRec.ClaimToken,
-			ActorUserID:           "ops-admin",
+			ActorUserId:           "ops-admin",
 			Reason:                "first redrive attempt",
 		})
 		if err != nil {
@@ -431,10 +431,10 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		}
 		// 冲突复用同一 command_idempotency_key 必须拒绝。
 		if _, err := qStore.RequestRedrive(ctx, quarantine.RedriveRequest{
-			QuarantineID:          qRec.ID,
+			QuarantineId:          qRec.Id,
 			CommandIdempotencyKey: "redrive-cmd-1",
 			ExpectedClaimToken:    qRec.ClaimToken,
-			ActorUserID:           "other-actor",
+			ActorUserId:           "other-actor",
 			Reason:                "tampered reason",
 		}); !errors.Is(err, quarantine.ErrCommandConflict) {
 			t.Fatalf("expected ErrCommandConflict, got %v", err)
@@ -463,7 +463,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			t.Fatalf("worker must not auto-loop QUARANTINED record, got n=%d err=%v", n, err)
 		}
 
-		afterFail1, err := qStore.GetByID(ctx, qRec.ID)
+		afterFail1, err := qStore.GetById(ctx, qRec.Id)
 		if err != nil || afterFail1.Status != quarantine.StatusQuarantined || afterFail1.ClaimToken != 1 {
 			t.Fatalf("expected QUARANTINED with claim_token=1, got %+v err=%v", afterFail1, err)
 		}
@@ -473,10 +473,10 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		failMode.Store(0)
 		applyExecCount.Store(0)
 		cmd2, err := qStore.RequestRedrive(ctx, quarantine.RedriveRequest{
-			QuarantineID:          qRec.ID,
+			QuarantineId:          qRec.Id,
 			CommandIdempotencyKey: "redrive-cmd-2",
 			ExpectedClaimToken:    afterFail1.ClaimToken,
-			ActorUserID:           "ops-admin",
+			ActorUserId:           "ops-admin",
 			Reason:                "bug fixed, retry",
 		})
 		if err != nil {
@@ -517,25 +517,25 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		}
 
 		// 关键验证 2：已终结为 RESOLVED，且停顿的 Worker A 醒来拿旧 claim_token=2 回写失败/成功均被 CAS 拒绝！
-		if owned, err := qStore.MarkRedriveFailed(ctx, qRec.ID, batchA[0].ClaimToken, batchA[0].LastCommandID, "stale A"); err != nil || owned {
+		if owned, err := qStore.MarkRedriveFailed(ctx, qRec.Id, batchA[0].ClaimToken, batchA[0].LastCommandId, "stale A"); err != nil || owned {
 			t.Fatalf("stale A MarkRedriveFailed must lose CAS: owned=%v err=%v", owned, err)
 		}
-		finalRec, err := qStore.GetByID(ctx, qRec.ID)
+		finalRec, err := qStore.GetById(ctx, qRec.Id)
 		if err != nil || finalRec.Status != quarantine.StatusResolved || finalRec.ClaimToken != 3 {
 			t.Fatalf("expected final RESOLVED with claim_token=3, got %+v err=%v", finalRec, err)
 		}
 
-		cmds, err := qStore.ListCommands(ctx, qRec.ID)
+		cmds, err := qStore.ListCommands(ctx, qRec.Id)
 		if err != nil || len(cmds) != 2 {
 			t.Fatalf("expected 2 audit commands, got %+v err=%v", cmds, err)
 		}
-		cmdByID := map[string]quarantine.CommandRecord{}
+		cmdById := map[string]quarantine.CommandRecord{}
 		for _, c := range cmds {
-			cmdByID[c.ID] = c
+			cmdById[c.Id] = c
 		}
-		if cmdByID[cmd1.ID].ExecutionStatus != quarantine.CommandExecutionFailed ||
-			cmdByID[cmd2.ID].ExecutionStatus != quarantine.CommandExecutionSucceeded {
-			t.Fatalf("unexpected audit command statuses: cmd1=%+v cmd2=%+v", cmdByID[cmd1.ID], cmdByID[cmd2.ID])
+		if cmdById[cmd1.Id].ExecutionStatus != quarantine.CommandExecutionFailed ||
+			cmdById[cmd2.Id].ExecutionStatus != quarantine.CommandExecutionSucceeded {
+			t.Fatalf("unexpected audit command statuses: cmd1=%+v cmd2=%+v", cmdById[cmd1.Id], cmdById[cmd2.Id])
 		}
 	})
 	t.Run("unbound intake replay has an explicit audited target", func(t *testing.T) {
@@ -567,7 +567,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
-				ID:      "new-handler",
+				Id:      "new-handler",
 				Version: 1,
 			},
 		})
@@ -582,7 +582,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		if err := legacy.ProcessDelivery(ctx, delivery); !errors.Is(err, consumer.ErrUnboundEvent) || !delivery.termed {
 			t.Fatalf("legacy route must quarantine unknown event: err=%v term=%v", err, delivery.termed)
 		}
-		check, err := qStore.CheckTakeover(ctx, "authz.consumer", "event:"+prepared.EventID, quarantine.PayloadDigest(prepared.EnvelopeBytes))
+		check, err := qStore.CheckTakeover(ctx, "authz.consumer", "event:"+prepared.EventId, quarantine.PayloadDigest(prepared.EnvelopeBytes))
 		if err != nil || !check.AlreadyTaken {
 			t.Fatalf("intake record missing: %+v %v", check, err)
 		}
@@ -596,10 +596,10 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			t.Fatalf("new handler bypassed intake quarantine: err=%v term=%v", err, redelivery.termed)
 		}
 		req := quarantine.RedriveRequest{
-			QuarantineID:          check.RecordID,
+			QuarantineId:          check.RecordId,
 			CommandIdempotencyKey: "approved-intake-target",
 			ExpectedClaimToken:    0,
-			ActorUserID:           "operator",
+			ActorUserId:           "operator",
 			Reason:                "handler deployed",
 			TargetConsumerScope:   "authz.user_projection",
 		}
@@ -617,16 +617,16 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 				}
 			}()
 		}
-		var commandID string
+		var commandId string
 		for i := 0; i < 2; i++ {
 			got := <-results
 			if got.err != nil {
 				t.Fatal(got.err)
 			}
-			if got.command.TargetConsumerScope != req.TargetConsumerScope || (commandID != "" && commandID != got.command.ID) {
+			if got.command.TargetConsumerScope != req.TargetConsumerScope || (commandId != "" && commandId != got.command.Id) {
 				t.Fatalf("concurrent commands lost idempotency or audit target: %+v", got.command)
 			}
-			commandID = got.command.ID
+			commandId = got.command.Id
 		}
 		worker, err := quarantine.NewWorker(qStore, runner.ReplayQuarantined, quarantine.DefaultWorkerConfig())
 		if err != nil {
@@ -635,16 +635,16 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		if _, err := worker.ProcessOnce(ctx); err != nil {
 			t.Fatal(err)
 		}
-		resolved, err := qStore.GetByID(ctx, check.RecordID)
+		resolved, err := qStore.GetById(ctx, check.RecordId)
 		if err != nil || resolved.Status != quarantine.StatusResolved || resolved.ConsumerScope != "authz.consumer" || resolved.TargetConsumerScope != req.TargetConsumerScope {
 			t.Fatalf("replay did not preserve intake and resolve target: %+v %v", resolved, err)
 		}
-		commands, err := qStore.ListCommands(ctx, check.RecordID)
+		commands, err := qStore.ListCommands(ctx, check.RecordId)
 		if err != nil || len(commands) != 1 || commands[0].TargetConsumerScope != req.TargetConsumerScope || commands[0].ExecutionStatus != quarantine.CommandExecutionSucceeded {
 			t.Fatalf("unexpected target audit: %+v %v", commands, err)
 		}
 		var targetInboxCount int
-		if err := sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM sys_inbox WHERE consumer_scope = $1 AND event_id = $2`, req.TargetConsumerScope, prepared.EventID).Scan(&targetInboxCount); err != nil || targetInboxCount != 1 {
+		if err := sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM sys_inbox WHERE consumer_scope = $1 AND event_id = $2`, req.TargetConsumerScope, prepared.EventId).Scan(&targetInboxCount); err != nil || targetInboxCount != 1 {
 			t.Fatalf("target scope inbox missing: count=%d err=%v", targetInboxCount, err)
 		}
 		conflict := req

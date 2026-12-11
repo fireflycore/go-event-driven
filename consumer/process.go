@@ -37,7 +37,7 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 	}
 
 	var activeScope string
-	var activeEventID string
+	var activeEventId string
 	var activeHeaders map[string]string
 	var activeEnv *event.Envelope
 
@@ -51,7 +51,7 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 			if scope == "" && r.quarantineSet {
 				scope = r.quarantineCfg.DefaultScope
 			}
-			r.handleBusinessFailure(ctx, d, scope, activeEnv, activeEventID, activeHeaders, "HANDLER_PANIC", retErr)
+			r.handleBusinessFailure(ctx, d, scope, activeEnv, activeEventId, activeHeaders, "HANDLER_PANIC", retErr)
 		}
 	}()
 
@@ -69,21 +69,21 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 		return err
 	}
 	activeEnv = env
-	activeEventID = env.EventID
+	activeEventId = env.EventId
 	activeHeaders = env.Extensions
 
 	route, ok := r.routes[env.EventType]
 	if !ok {
 		err = fmt.Errorf("%w: %q", ErrUnboundEvent, env.EventType)
 		r.reportFailure(ctx, d, "lookup_route", err)
-		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), env, env.EventID, env.Extensions, "UNBOUND_EVENT", err)
+		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), env, env.EventId, env.Extensions, "UNBOUND_EVENT", err)
 		return err
 	}
 	activeScope = route.binding.Subscription.ConsumerScope
 
 	if err := event.ValidateEnvelopeBinding(env, route.desc, d.Subject()); err != nil {
 		r.reportFailure(ctx, d, "validate_binding", err)
-		r.handlePoisonMessage(ctx, d, activeScope, env, env.EventID, env.Extensions, "BINDING_MISMATCH", err)
+		r.handlePoisonMessage(ctx, d, activeScope, env, env.EventId, env.Extensions, "BINDING_MISMATCH", err)
 		return err
 	}
 
@@ -91,14 +91,14 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 	if parts.Env != route.binding.AllowedEnv {
 		err = fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.binding.AllowedEnv)
 		r.reportFailure(ctx, d, "verify_env", err)
-		r.handlePoisonMessage(ctx, d, activeScope, env, env.EventID, env.Extensions, "ENV_MISMATCH", err)
+		r.handlePoisonMessage(ctx, d, activeScope, env, env.EventId, env.Extensions, "ENV_MISMATCH", err)
 		return err
 	}
 
 	var recoveryKey string
 	if r.quarantineSet {
 		var keyErr error
-		recoveryKey, _, keyErr = quarantine.ResolveRecoveryKey(env.EventID, d.OriginRef())
+		recoveryKey, _, keyErr = quarantine.ResolveRecoveryKey(env.EventId, d.OriginRef())
 		if keyErr != nil {
 			r.reportFailure(ctx, d, "resolve_recovery_key", keyErr)
 			r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
@@ -151,10 +151,10 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 	if err != nil {
 		r.reportFailure(ctx, d, "process_tx", err)
 		if errors.Is(err, inbox.ErrHandlerModeMismatch) {
-			r.handlePoisonMessage(ctx, d, activeScope, env, env.EventID, env.Extensions, "HANDLER_MODE_MISMATCH", err)
+			r.handlePoisonMessage(ctx, d, activeScope, env, env.EventId, env.Extensions, "HANDLER_MODE_MISMATCH", err)
 			return err
 		}
-		r.handleBusinessFailure(ctx, d, activeScope, env, env.EventID, env.Extensions, "BUSINESS_FAILURE", err)
+		r.handleBusinessFailure(ctx, d, activeScope, env, env.EventId, env.Extensions, "BUSINESS_FAILURE", err)
 		return err
 	}
 

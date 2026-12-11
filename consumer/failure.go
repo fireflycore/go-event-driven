@@ -22,7 +22,7 @@ func (r *Runner) handlePoisonMessage(
 	d Delivery,
 	scope string,
 	env *event.Envelope,
-	eventID string,
+	eventId string,
 	headers map[string]string,
 	reasonCode string,
 	cause error,
@@ -34,7 +34,7 @@ func (r *Runner) handlePoisonMessage(
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.GracePeriod)
 	decision, err := r.quarantineStore.QuarantineImmediately(writeCtx, quarantine.FailureInput{
 		ConsumerScope: scope,
-		EventID:       eventID,
+		EventId:       eventId,
 		OriginRef:     d.OriginRef(),
 		Subject:       d.Subject(),
 		RawPayload:    d.Data(),
@@ -66,7 +66,7 @@ func (r *Runner) handleBusinessFailure(
 	d Delivery,
 	scope string,
 	env *event.Envelope,
-	eventID string,
+	eventId string,
 	headers map[string]string,
 	reasonCode string,
 	cause error,
@@ -83,7 +83,7 @@ func (r *Runner) handleBusinessFailure(
 		writeCtx,
 		quarantine.FailureInput{
 			ConsumerScope: scope,
-			EventID:       eventID,
+			EventId:       eventId,
 			OriginRef:     d.OriginRef(),
 			Subject:       d.Subject(),
 			RawPayload:    d.Data(),
@@ -137,7 +137,7 @@ func (r *Runner) reportFailure(ctx context.Context, d Delivery, stage string, er
 
 // quarantineResultWriter 只在隔离存储提供的同一根事务内生成执行结果和回执。
 func (r *Runner) quarantineResultWriter(scope string, env *event.Envelope, reason string, cause error) func(context.Context) error {
-	if env == nil || env.EventID == "" {
+	if env == nil || env.EventId == "" {
 		return nil
 	}
 	return func(txCtx context.Context) error {

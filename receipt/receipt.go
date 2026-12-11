@@ -40,14 +40,14 @@ const (
 // Envelope 表示跨服务传输的可靠业务执行回执信封。
 // 结果只承载结构化码、短摘要和稳定资源引用，不复制敏感业务正文或凭证。
 type Envelope struct {
-	// ReceiptID 为回执全局唯一标识（UUIDv7，兼作 NATS Msg-ID 去重键）。
-	ReceiptID string `json:"receipt_id"`
-	// EventID 为对应原事件的唯一标识。
-	EventID string `json:"event_id"`
+	// ReceiptId 为回执全局唯一标识（UUIDv7，兼作 NATS Msg-ID 去重键）。
+	ReceiptId string `json:"receipt_id"`
+	// EventId 为对应原事件的唯一标识。
+	EventId string `json:"event_id"`
 	// EventType 为对应原事件的逻辑类型名。
 	EventType string `json:"event_type"`
-	// SubscriptionID 为产出本回执的逻辑订阅职责标识。
-	SubscriptionID string `json:"subscription_id"`
+	// SubscriptionId 为产出本回执的逻辑订阅职责标识。
+	SubscriptionId string `json:"subscription_id"`
 	// ResultRevision 为单调递增的结果修订号（发布方以此做 CAS 防旧覆新）。
 	ResultRevision int64 `json:"result_revision"`
 	// Outcome 为消费侧结构化结果分类（SUCCEEDED/REJECTED/QUARANTINED）。
@@ -68,10 +68,10 @@ type Envelope struct {
 	ExecutorRegion string `json:"executor_region,omitempty"`
 	// OccurredAtMs 为消费侧产生该结果的 UTC 毫秒时间戳。
 	OccurredAtMs int64 `json:"occurred_at_ms"`
-	// TraceID 为 W3C TraceContext 链路追踪标识。
-	TraceID string `json:"trace_id,omitempty"`
-	// CorrelationID 为跨服务业务关联标识。
-	CorrelationID string `json:"correlation_id,omitempty"`
+	// TraceId 为 W3C TraceContext 链路追踪标识。
+	TraceId string `json:"trace_id,omitempty"`
+	// CorrelationId 为跨服务业务关联标识。
+	CorrelationId string `json:"correlation_id,omitempty"`
 }
 
 // BuildSubject 构造发布方回执接收控制 Subject：rcpt.<env>.<source_service>。
@@ -105,16 +105,16 @@ func ValidateEnvelope(env *Envelope) error {
 	if env == nil {
 		return fmt.Errorf("%w: nil envelope", ErrInvalidReceipt)
 	}
-	if err := event.ValidateEventID(env.ReceiptID); err != nil {
+	if err := event.ValidateEventId(env.ReceiptId); err != nil {
 		return fmt.Errorf("%w: invalid receipt_id: %v", ErrInvalidReceipt, err)
 	}
-	if err := event.ValidateEventID(env.EventID); err != nil {
+	if err := event.ValidateEventId(env.EventId); err != nil {
 		return fmt.Errorf("%w: invalid event_id: %v", ErrInvalidReceipt, err)
 	}
 	if strings.TrimSpace(env.EventType) == "" {
 		return fmt.Errorf("%w: event_type is required", ErrInvalidReceipt)
 	}
-	if strings.TrimSpace(env.SubscriptionID) == "" || strings.ContainsAny(env.SubscriptionID, " \t\r\n") {
+	if strings.TrimSpace(env.SubscriptionId) == "" || strings.ContainsAny(env.SubscriptionId, " \t\r\n") {
 		return fmt.Errorf("%w: subscription_id is required without whitespace", ErrInvalidReceipt)
 	}
 	if env.ResultRevision <= 0 {
@@ -163,14 +163,14 @@ func UnmarshalEnvelope(data []byte) (*Envelope, error) {
 
 // PendingRecord 映射消费方待发回执表 sys_event_receipt_outbox。
 type PendingRecord struct {
-	// ReceiptID 为回执全局唯一标识（主键）。
-	ReceiptID string `gorm:"column:receipt_id;type:uuid;primaryKey"`
-	// EventID 为对应原事件标识。
-	EventID string `gorm:"column:event_id;type:uuid;not null"`
+	// ReceiptId 为回执全局唯一标识（主键）。
+	ReceiptId string `gorm:"column:receipt_id;type:uuid;primaryKey"`
+	// EventId 为对应原事件标识。
+	EventId string `gorm:"column:event_id;type:uuid;not null"`
 	// EventType 为对应原事件类型名。
 	EventType string `gorm:"column:event_type;type:text;not null"`
-	// SubscriptionID 为产出回执的逻辑订阅标识。
-	SubscriptionID string `gorm:"column:consumer_scope;type:text;not null"`
+	// SubscriptionId 为产出回执的逻辑订阅标识。
+	SubscriptionId string `gorm:"column:consumer_scope;type:text;not null"`
 	// ResultRevision 为结果单调修订号。
 	ResultRevision int64 `gorm:"column:result_revision;type:bigint;not null"`
 	// Outcome 为结果分类（SUCCEEDED/REJECTED/QUARANTINED）。
@@ -209,14 +209,14 @@ func (PendingRecord) TableName() string { return OutboxTableName }
 
 // ReceivedRecord 映射发布方已收回执表 sys_event_receipt_received。
 type ReceivedRecord struct {
-	// ReceiptID 为最新已接收回执的唯一标识。
-	ReceiptID string `gorm:"column:receipt_id;type:uuid;not null"`
-	// EventID 为对应原发布事件标识（复合主键之一）。
-	EventID string `gorm:"column:event_id;type:uuid;primaryKey"`
+	// ReceiptId 为最新已接收回执的唯一标识。
+	ReceiptId string `gorm:"column:receipt_id;type:uuid;not null"`
+	// EventId 为对应原发布事件标识（复合主键之一）。
+	EventId string `gorm:"column:event_id;type:uuid;primaryKey"`
 	// EventType 为对应原发布事件类型名。
 	EventType string `gorm:"column:event_type;type:text;not null"`
-	// SubscriptionID 为回执来源逻辑订阅标识（复合主键之一）。
-	SubscriptionID string `gorm:"column:consumer_scope;type:text;primaryKey"`
+	// SubscriptionId 为回执来源逻辑订阅标识（复合主键之一）。
+	SubscriptionId string `gorm:"column:consumer_scope;type:text;primaryKey"`
 	// ResultRevision 为最新已接受的结果单调修订号。
 	ResultRevision int64 `gorm:"column:result_revision;type:bigint;not null"`
 	// Outcome 为已接收的结果分类。

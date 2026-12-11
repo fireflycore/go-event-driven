@@ -178,7 +178,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		}
 		builder, err := event.NewBuilder(event.ProducerIdentity{
 			Env:          "it_m1",
-			ServiceAppID: "firefly_it",
+			ServiceAppId: "firefly_it",
 		}, reg)
 		if err != nil {
 			t.Fatalf("NewBuilder failed: %v", err)
@@ -187,7 +187,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 			Scope: event.TenantScope("tenant_it"),
 			Aggregate: event.AggregateRef{
 				Type:    "app_user",
-				ID:      "app1:user1",
+				Id:      "app1:user1",
 				Version: math.MaxInt64,
 			},
 		})
@@ -202,7 +202,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		_, err = db.ExecContext(ctx,
 			`INSERT INTO sys_outbox (id, subject, event_type, aggregate_type, aggregate_id, aggregate_version, envelope_bytes, status, claim_token, retry_count, next_retry_at, created_at)
 			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-			rec.ID, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateID, rec.AggregateVersion,
+			rec.Id, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateId, rec.AggregateVersion,
 			rec.EnvelopeBytes, string(rec.Status), rec.ClaimToken, rec.RetryCount, rec.NextRetryAt, rec.CreatedAt,
 		)
 		if err != nil {
@@ -214,7 +214,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		var gotVer int64
 		var gotBytes []byte
 		if err := db.QueryRowContext(ctx,
-			`SELECT subject, aggregate_version, envelope_bytes FROM sys_outbox WHERE id = $1`, rec.ID,
+			`SELECT subject, aggregate_version, envelope_bytes FROM sys_outbox WHERE id = $1`, rec.Id,
 		).Scan(&gotSubject, &gotVer, &gotBytes); err != nil {
 			t.Fatalf("select sys_outbox failed: %v", err)
 		}
@@ -223,7 +223,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 			t.Fatalf("unexpected persisted outbox fields: subject=%q ver=%d err=%v", gotSubject, uVer, err)
 		}
 		decodedEnv, err := event.UnmarshalEnvelope(gotBytes)
-		if err != nil || decodedEnv.EventID != rec.ID {
+		if err != nil || decodedEnv.EventId != rec.Id {
 			t.Fatalf("UnmarshalEnvelope failed: env=%+v err=%v", decodedEnv, err)
 		}
 
@@ -231,17 +231,17 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO sys_outbox (id, subject, event_type, aggregate_type, aggregate_id, aggregate_version, envelope_bytes)
 			 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-			rec.ID, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateID, 1, rec.EnvelopeBytes,
+			rec.Id, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateId, 1, rec.EnvelopeBytes,
 		); err == nil {
 			t.Fatal("expected duplicate sys_outbox primary key rejected")
 		}
 
 		// SENDING 缺少 claim_token/locked_until 必须被 CHECK 拒绝。
-		otherID, _ := event.NewEventID()
+		otherId, _ := event.NewEventId()
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO sys_outbox (id, subject, event_type, aggregate_type, aggregate_id, aggregate_version, envelope_bytes, status)
 			 VALUES ($1,$2,$3,$4,$5,$6,$7,'SENDING')`,
-			otherID, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateID, 1, rec.EnvelopeBytes,
+			otherId, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateId, 1, rec.EnvelopeBytes,
 		); err == nil {
 			t.Fatal("expected SENDING without lease/claim_token rejected")
 		}
@@ -250,7 +250,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO sys_outbox (id, subject, event_type, aggregate_type, aggregate_id, aggregate_version, envelope_bytes, status)
 			 VALUES ($1,$2,$3,$4,$5,$6,$7,'SENT')`,
-			otherID, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateID, 1, rec.EnvelopeBytes,
+			otherId, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateId, 1, rec.EnvelopeBytes,
 		); err == nil {
 			t.Fatal("expected SENT without sent_at rejected")
 		}
@@ -259,7 +259,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO sys_outbox (id, subject, event_type, aggregate_type, aggregate_id, aggregate_version, envelope_bytes)
 			 VALUES ($1,$2,$3,$4,$5,-1,$6)`,
-			otherID, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateID, rec.EnvelopeBytes,
+			otherId, rec.Subject, rec.EventType, rec.AggregateType, rec.AggregateId, rec.EnvelopeBytes,
 		); err == nil {
 			t.Fatal("expected negative aggregate_version rejected")
 		}
@@ -267,11 +267,11 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 
 	// 6. sys_inbox 复合主键去重与 EffectHandler 字段完整性约束核验。
 	t.Run("sys_inbox primary key and effect constraints", func(t *testing.T) {
-		evtID, _ := event.NewEventID()
+		evtId, _ := event.NewEventId()
 		res, err := db.ExecContext(ctx,
 			`INSERT INTO sys_inbox (consumer_scope, event_id, handler_mode, status, processed_at)
 			 VALUES ('authz.user_projection', $1, 'TRANSACTIONAL', 'SUCCEEDED', now())
-			 ON CONFLICT (consumer_scope, event_id) DO NOTHING`, evtID,
+			 ON CONFLICT (consumer_scope, event_id) DO NOTHING`, evtId,
 		)
 		if err != nil {
 			t.Fatalf("insert transactional inbox failed: %v", err)
@@ -283,7 +283,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		res, err = db.ExecContext(ctx,
 			`INSERT INTO sys_inbox (consumer_scope, event_id, handler_mode, status, processed_at)
 			 VALUES ('authz.user_projection', $1, 'TRANSACTIONAL', 'SUCCEEDED', now())
-			 ON CONFLICT (consumer_scope, event_id) DO NOTHING`, evtID,
+			 ON CONFLICT (consumer_scope, event_id) DO NOTHING`, evtId,
 		)
 		if err != nil {
 			t.Fatalf("duplicate inbox ON CONFLICT failed: %v", err)
@@ -293,10 +293,10 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 		}
 
 		// EFFECT 缺少必填恢复字段必须被 CHECK 拒绝。
-		effID, _ := event.NewEventID()
+		effId, _ := event.NewEventId()
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO sys_inbox (consumer_scope, event_id, handler_mode, status, claim_token, locked_until)
-			 VALUES ('notify.email', $1, 'EFFECT', 'PROCESSING', 1, now() + interval '30 seconds')`, effID,
+			 VALUES ('notify.email', $1, 'EFFECT', 'PROCESSING', 1, now() + interval '30 seconds')`, effId,
 		); err == nil {
 			t.Fatal("expected EFFECT row missing required recovery fields rejected")
 		}
@@ -309,7 +309,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 			 ) VALUES (
 				'notify.email', $1, 'EFFECT', 'PROCESSING', 1, now() + interval '30 seconds',
 				'notify.email:disabled:send:u1', 'sha256:abc', $2, 'smtp.default', 1, 'PAUSE_FOR_VERIFICATION'
-			 )`, effID, []byte(`{"to":"u1@example.com"}`),
+			 )`, effId, []byte(`{"to":"u1@example.com"}`),
 		); err != nil {
 			t.Fatalf("insert valid EFFECT inbox row failed: %v", err)
 		}
@@ -317,9 +317,9 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 
 	// 7. sys_event_quarantine 与重驱命令审计幂等表约束核验。
 	t.Run("sys_event_quarantine and command audit constraints", func(t *testing.T) {
-		qID, _ := event.NewEventID()
-		evtID, _ := event.NewEventID()
-		recKey, err := quarantine.EventRecoveryKey(evtID)
+		qId, _ := event.NewEventId()
+		evtId, _ := event.NewEventId()
+		recKey, err := quarantine.EventRecoveryKey(evtId)
 		if err != nil {
 			t.Fatalf("EventRecoveryKey failed: %v", err)
 		}
@@ -331,7 +331,7 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 				raw_payload, safe_headers, payload_digest, reason_code, status
 			 ) VALUES ($1,'authz.user_projection','origin:wrong',$2,'it_m1:FF_IT_M1_EVENTS:1:1','evt.it_m1.firefly_it.user.disabled.v1.t1',
 			 $3,'{}'::jsonb,'sha256:p1','DECODE_ERROR','QUARANTINED')`,
-			qID, evtID, []byte("raw"),
+			qId, evtId, []byte("raw"),
 		); err == nil {
 			t.Fatal("expected mismatched event_id and recovery_key rejected")
 		}
@@ -343,54 +343,54 @@ func TestRemotePostgreSQLMigrationsConstraintsAndIndexes(t *testing.T) {
 				raw_payload, safe_headers, payload_digest, reason_code, status
 			 ) VALUES ($1,'authz.user_projection',$2,$3,'it_m1:FF_IT_M1_EVENTS:1:1','evt.it_m1.firefly_it.user.disabled.v1.t1',
 			 $4,'{"region":"cn"}'::jsonb,'sha256:p1','BUDGET_EXHAUSTED','QUARANTINED')`,
-			qID, recKey, evtID, []byte("raw"),
+			qId, recKey, evtId, []byte("raw"),
 		); err != nil {
 			t.Fatalf("insert valid quarantine row failed: %v", err)
 		}
 
 		// (consumer_scope, recovery_key) 唯一约束拒绝重复隔离。
-		dupQID, _ := event.NewEventID()
+		dupQId, _ := event.NewEventId()
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO sys_event_quarantine (
 				id, consumer_scope, recovery_key, event_id, origin_ref, subject,
 				raw_payload, safe_headers, payload_digest, reason_code, status
 			 ) VALUES ($1,'authz.user_projection',$2,$3,'it_m1:FF_IT_M1_EVENTS:1:2','evt.it_m1.firefly_it.user.disabled.v1.t1',
 			 $4,'{}'::jsonb,'sha256:p1','BUDGET_EXHAUSTED','QUARANTINED')`,
-			dupQID, recKey, evtID, []byte("raw"),
+			dupQId, recKey, evtId, []byte("raw"),
 		); err == nil {
 			t.Fatal("expected duplicate (consumer_scope, recovery_key) rejected")
 		}
 
 		// 写入受控重驱审计命令并将主表置为 RETRYING（待 Worker 领取，locked_until 允许为空）。
-		cmdID, _ := event.NewEventID()
+		cmdId, _ := event.NewEventId()
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO sys_event_quarantine_command (
 				id, quarantine_id, command_idempotency_key, action, expected_status, expected_claim_token, actor_user_id, reason
 			 ) VALUES ($1,$2,'redrive-op-001','REDRIVE','QUARANTINED',0,'ops-admin','fixed downstream bug')`,
-			cmdID, qID,
+			cmdId, qId,
 		); err != nil {
 			t.Fatalf("insert quarantine command audit failed: %v", err)
 		}
 		if _, err := db.ExecContext(ctx,
 			`UPDATE sys_event_quarantine SET status = 'RETRYING', last_command_id = $1 WHERE id = $2`,
-			cmdID, qID,
+			cmdId, qId,
 		); err != nil {
 			t.Fatalf("transition quarantine to RETRYING failed: %v", err)
 		}
 
 		// 相同 command_idempotency_key 必须被唯一约束拒绝。
-		cmdID2, _ := event.NewEventID()
+		cmdId2, _ := event.NewEventId()
 		if _, err := db.ExecContext(ctx,
 			`INSERT INTO sys_event_quarantine_command (
 				id, quarantine_id, command_idempotency_key, action, expected_status, expected_claim_token, actor_user_id, reason
 			 ) VALUES ($1,$2,'redrive-op-001','REDRIVE','QUARANTINED',0,'ops-admin','duplicate click')`,
-			cmdID2, qID,
+			cmdId2, qId,
 		); err == nil {
 			t.Fatal("expected duplicate command_idempotency_key rejected")
 		}
 
 		// 外键 ON DELETE RESTRICT 防止误删仍有审计流水的隔离记录。
-		if _, err := db.ExecContext(ctx, `DELETE FROM sys_event_quarantine WHERE id = $1`, qID); err == nil {
+		if _, err := db.ExecContext(ctx, `DELETE FROM sys_event_quarantine WHERE id = $1`, qId); err == nil {
 			t.Fatal("expected FK ON DELETE RESTRICT to reject deleting quarantine row with command audit")
 		}
 	})

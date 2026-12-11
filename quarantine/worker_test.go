@@ -29,8 +29,8 @@ func (s *memRecoveryStore) add(rec quarantine.Record) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	copied := rec
-	s.records[rec.ID] = &copied
-	s.order = append(s.order, rec.ID)
+	s.records[rec.Id] = &copied
+	s.order = append(s.order, rec.Id)
 }
 
 func (s *memRecoveryStore) ClaimRetryingBatch(_ context.Context, limit int, lease time.Duration) ([]quarantine.Record, error) {
@@ -122,22 +122,22 @@ func TestWorkerConfigValidationAndSelectiveRecovery(t *testing.T) {
 
 	// 同表存在 RETRY_PENDING、QUARANTINED 与两条 RETRYING（一条成功、一条失败）。
 	store.add(quarantine.Record{
-		ID:            "q-retry-pending",
+		Id:            "q-retry-pending",
 		ConsumerScope: "scope.a",
 		Status:        quarantine.StatusRetryPending,
 	})
 	store.add(quarantine.Record{
-		ID:            "q-unapproved",
+		Id:            "q-unapproved",
 		ConsumerScope: "scope.a",
 		Status:        quarantine.StatusQuarantined,
 	})
 	store.add(quarantine.Record{
-		ID:            "q-ok",
+		Id:            "q-ok",
 		ConsumerScope: "scope.a",
 		Status:        quarantine.StatusRetrying,
 	})
 	store.add(quarantine.Record{
-		ID:            "q-fail",
+		Id:            "q-fail",
 		ConsumerScope: "scope.a",
 		Status:        quarantine.StatusRetrying,
 	})
@@ -147,8 +147,8 @@ func TestWorkerConfigValidationAndSelectiveRecovery(t *testing.T) {
 	worker, err := quarantine.NewWorker(
 		store,
 		func(_ context.Context, rec quarantine.Record) error {
-			replayed = append(replayed, rec.ID)
-			if rec.ID == "q-fail" {
+			replayed = append(replayed, rec.Id)
+			if rec.Id == "q-fail" {
 				return errors.New("still failing")
 			}
 			return nil
@@ -202,7 +202,7 @@ func TestWorkerSkipsReplayWhenLeaseRenewLosesFence(t *testing.T) {
 	})
 	store.forceRenewNo = true
 	store.add(quarantine.Record{
-		ID:            "q-fence",
+		Id:            "q-fence",
 		ConsumerScope: "scope.a",
 		Status:        quarantine.StatusRetrying,
 	})

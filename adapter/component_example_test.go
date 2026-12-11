@@ -46,7 +46,7 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 		adapter.ObserveResults(func(_ context.Context, r *receipt.Envelope) {
 			mu.Lock()
 			defer mu.Unlock()
-			collected[r.EventID+"|"+r.SubscriptionID] = r
+			collected[r.EventId+"|"+r.SubscriptionId] = r
 		}),
 	)
 	if err != nil {
@@ -58,7 +58,7 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 
 	// 应用 B（fulfillment_app）：一次 RegisterEvents 注册两个独立逻辑订阅（多处理方法）。
 	type orderPayload struct {
-		OrderID string `json:"order_id"`
+		OrderId string `json:"order_id"`
 		Reject  bool   `json:"reject"`
 	}
 	dispatchHandler := func(_ context.Context, env *event.Envelope) (event.HandlerResult, error) {
@@ -67,9 +67,9 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 			return event.HandlerResult{}, err
 		}
 		if p.Reject {
-			return event.HandlerResult{}, event.NewRejection("OUT_OF_STOCK", "warehouse stock insufficient", "order:"+p.OrderID)
+			return event.HandlerResult{}, event.NewRejection("OUT_OF_STOCK", "warehouse stock insufficient", "order:"+p.OrderId)
 		}
-		return event.TaskAcceptedResult("dispatch task queued", "dispatch:"+p.OrderID), nil
+		return event.TaskAcceptedResult("dispatch task queued", "dispatch:"+p.OrderId), nil
 	}
 	auditHandler := func(_ context.Context, env *event.Envelope) error {
 		return nil
@@ -88,13 +88,13 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 	}
 
 	// 验证同逻辑订阅两实例（instance-a / instance-b）使用完全相同的 subscription_id 与共享 durable，
-	// 不会因实例 ID 或地区不同拆分成两个重复执行的订阅。
+	// 不会因实例 Id 或地区不同拆分成两个重复执行的订阅。
 	reg := event.NewRegistry()
 	_ = reg.Register(orderCreated)
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "dev",
-		ServiceAppID: "order_app",
-		InstanceID:   "order-1",
+		ServiceAppId: "order_app",
+		InstanceId:   "order-1",
 		HomeRegion:   "cn-east-1",
 	}, reg)
 	if err != nil {
@@ -102,18 +102,18 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 	}
 
 	okBytes, _ := json.Marshal(orderPayload{
-		OrderID: "ord-1",
+		OrderId: "ord-1",
 		Reject:  false,
 	})
 	rejBytes, _ := json.Marshal(orderPayload{
-		OrderID: "ord-2",
+		OrderId: "ord-2",
 		Reject:  true,
 	})
 	okEvent, err := builder.Build(orderCreated.EventType, okBytes, event.BuildInput{
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "order",
-			ID:      "ord-1",
+			Id:      "ord-1",
 			Version: 1,
 		},
 	})
@@ -124,7 +124,7 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "order",
-			ID:      "ord-2",
+			Id:      "ord-2",
 			Version: 1,
 		},
 	})
@@ -160,12 +160,12 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 		{okEvent.Envelope, event.OutcomeSucceeded, res1.ResultCode, "fulfillment-a"},
 		{rejEvent.Envelope, event.OutcomeRejected, rej.Code, "fulfillment-b"},
 	} {
-		rid, _ := event.NewEventID()
+		rid, _ := event.NewEventId()
 		rcpt := &receipt.Envelope{
-			ReceiptID:        rid,
-			EventID:          item.ev.EventID,
+			ReceiptId:        rid,
+			EventId:          item.ev.EventId,
 			EventType:        item.ev.EventType,
-			SubscriptionID:   "fulfillment.dispatch",
+			SubscriptionId:   "fulfillment.dispatch",
 			ResultRevision:   1,
 			Outcome:          item.outcome,
 			ResultCode:       item.code,
@@ -179,7 +179,7 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 			t.Fatalf("invalid receipt: %v", err)
 		}
 		mu.Lock()
-		collected[rcpt.EventID+"|"+rcpt.SubscriptionID] = rcpt
+		collected[rcpt.EventId+"|"+rcpt.SubscriptionId] = rcpt
 		mu.Unlock()
 	}
 	if len(collected) != 2 {

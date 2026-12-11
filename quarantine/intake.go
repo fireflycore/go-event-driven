@@ -18,7 +18,7 @@ import (
 // FailureInput 描述一次可记录的消费失败或毒消息隔离输入。
 type FailureInput struct {
 	ConsumerScope string
-	EventID       string
+	EventId       string
 	OriginRef     string
 	Subject       string
 	RawPayload    []byte
@@ -31,7 +31,7 @@ type FailureInput struct {
 
 // FailureDecision 描述独立短事务记录失败预算或毒消息后的最终隔离决策。
 type FailureDecision struct {
-	RecordID      string
+	RecordId      string
 	RecoveryKey   string
 	Status        Status
 	FailureCount  int32
@@ -42,7 +42,7 @@ type FailureDecision struct {
 // TakeoverCheck 描述投递前检查目标消息是否已被隔离/恢复层接管的结果。
 type TakeoverCheck struct {
 	Found        bool
-	RecordID     string
+	RecordId     string
 	Status       Status
 	AlreadyTaken bool
 }
@@ -55,13 +55,13 @@ func PayloadDigest(raw []byte) string {
 
 // ResolveRecoveryKey 按 R11 规则生成恢复键：
 // 有合法 UUIDv7 event_id 时使用 event:<event_id>，否则使用 origin:<origin_ref>。
-func ResolveRecoveryKey(eventID, originRef string) (string, *string, error) {
-	if eventID != "" && event.ValidateEventID(eventID) == nil {
-		key, err := EventRecoveryKey(eventID)
+func ResolveRecoveryKey(eventId, originRef string) (string, *string, error) {
+	if eventId != "" && event.ValidateEventId(eventId) == nil {
+		key, err := EventRecoveryKey(eventId)
 		if err != nil {
 			return "", nil, err
 		}
-		idCopy := eventID
+		idCopy := eventId
 		return key, &idCopy, nil
 	}
 	key, err := OriginRecoveryKey(originRef)
@@ -112,7 +112,7 @@ func (s *PGStore) CheckTakeover(
 	st := Status(status)
 	return TakeoverCheck{
 		Found:        true,
-		RecordID:     id,
+		RecordId:     id,
 		Status:       st,
 		AlreadyTaken: st == StatusQuarantined || st == StatusRetrying || st == StatusResolved,
 	}, nil
@@ -160,7 +160,7 @@ func (s *PGStore) recordFailure(
 		return FailureDecision{}, fmt.Errorf("%w: reason_code is required", ErrInvalidInput)
 	}
 
-	recoveryKey, eventIDPtr, err := ResolveRecoveryKey(in.EventID, in.OriginRef)
+	recoveryKey, eventIdPtr, err := ResolveRecoveryKey(in.EventId, in.OriginRef)
 	if err != nil {
 		return FailureDecision{}, err
 	}
@@ -192,7 +192,7 @@ func (s *PGStore) recordFailure(
 		if err != nil {
 			return err
 		}
-		newID, err := event.NewEventID()
+		newId, err := event.NewEventId()
 		if err != nil {
 			return err
 		}
@@ -202,10 +202,10 @@ func (s *PGStore) recordFailure(
 			nextRetryPtr = nil
 		}
 		seed := Record{
-			ID:            newID,
+			Id:            newId,
 			ConsumerScope: in.ConsumerScope,
 			RecoveryKey:   recoveryKey,
-			EventID:       eventIDPtr,
+			EventId:       eventIdPtr,
 			OriginRef:     in.OriginRef,
 			Subject:       in.Subject,
 			RawPayload:    rawPayload,
@@ -227,7 +227,7 @@ func (s *PGStore) recordFailure(
 			return res.Error
 		}
 		decision = FailureDecision{
-			RecordID:      seed.ID,
+			RecordId:      seed.Id,
 			RecoveryKey:   recoveryKey,
 			Status:        initialStatus,
 			FailureCount:  1,
@@ -242,7 +242,7 @@ func (s *PGStore) recordFailure(
 			if existing.PayloadDigest != digest {
 				return fmt.Errorf("%w: scope=%q key=%q", ErrPayloadDigestMismatch, in.ConsumerScope, recoveryKey)
 			}
-			decision.RecordID, decision.Status, decision.FailureCount = existing.ID, existing.Status, existing.FailureCount
+			decision.RecordId, decision.Status, decision.FailureCount = existing.Id, existing.Status, existing.FailureCount
 			if existing.Status == StatusQuarantined || existing.Status == StatusRetrying || existing.Status == StatusResolved {
 				decision.AlreadyTaken, decision.ShouldTermAck = true, true
 			} else {
@@ -252,7 +252,7 @@ func (s *PGStore) recordFailure(
 					decision.Status = StatusQuarantined
 					nextRetryPtr = nil
 				}
-				if err := db.Model(&Record{}).Where("id = ?", existing.ID).Updates(map[string]any{
+				if err := db.Model(&Record{}).Where("id = ?", existing.Id).Updates(map[string]any{
 					"failure_count": decision.FailureCount,
 					"status":        string(decision.Status),
 					"reason_code":   in.ReasonCode,
