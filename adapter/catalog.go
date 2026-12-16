@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/fireflycore/go-event-driven/consumer"
@@ -17,24 +18,11 @@ type Catalog struct {
 	// publications 保存本应用显式声明允许发布的事件类型映射。
 	publications map[string]event.EventDescriptor
 	// groups 按逻辑订阅组汇总所有已注册订阅条目。
-	groups map[string][]subscription
+	groups map[string][]consumer.RouteBinding
 	// receiptObserver 为发布方可选的全局回执观察回调。
 	receiptObserver receipt.Observer
 	// sealed 标记注册表是否已冻结，冻结后禁止继续变更。
 	sealed bool
-}
-
-type subscription struct {
-	// descriptor 为订阅目标事件的规范契约描述。
-	descriptor event.EventDescriptor
-	// scope 为稳定的逻辑订阅职责标识（subscription_id）。
-	scope string
-	// handler 为返回 error 的事务型业务处理回调。
-	handler inbox.TransactionalHandler
-	// resultHandler 为返回结构化 HandlerResult 的业务处理回调。
-	resultHandler inbox.ResultHandler
-	// capabilities 为本订阅已装配的恢复与保护能力声明。
-	capabilities event.SubscriptionCapabilities
 }
 
 // Declaration 描述一个事件发布、逻辑订阅或回执观察声明。
@@ -45,7 +33,7 @@ func RegisterEvents(declarations ...Declaration) (*Catalog, error) {
 	catalog := &Catalog{
 		registry:     event.NewRegistry(),
 		publications: make(map[string]event.EventDescriptor),
-		groups:       make(map[string][]subscription),
+		groups:       make(map[string][]consumer.RouteBinding),
 	}
 	for _, declaration := range declarations {
 		if declaration == nil {
@@ -144,17 +132,20 @@ func (c *Catalog) addSubscription(
 	if err := c.ensureScopeUniqueAcrossGroups(group, subscriptionId); err != nil {
 		return err
 	}
-	for _, sub := range c.groups[group] {
-		if sub.descriptor.EventType == descriptor.EventType {
+	for _, binding := range c.groups[group] {
+		if binding.Subscription.EventType == descriptor.EventType {
 			return fmt.Errorf("%w: event %q already subscribed in %q", ErrInvalidConfig, descriptor.EventType, group)
 		}
 	}
-	c.groups[group] = append(c.groups[group], subscription{
-		descriptor:    descriptor,
-		scope:         subscriptionId,
-		handler:       handler,
-		resultHandler: resultHandler,
-		capabilities:  caps,
+	c.groups[group] = append(c.groups[group], consumer.RouteBinding{
+		Subscription: event.SubscriptionDescriptor{
+			ConsumerScope: subscriptionId,
+			EventType:     descriptor.EventType,
+			HandlerMode:   event.HandlerModeTransactional,
+			Capabilities:  caps,
+		},
+		Handler:       handler,
+		ResultHandler: resultHandler,
 	})
 	return nil
 }
@@ -173,9 +164,9 @@ func (c *Catalog) register(descriptor event.EventDescriptor) error {
 }
 
 func (c *Catalog) ensureScopeUniqueAcrossGroups(group, scope string) error {
-	for otherGroup, subscriptions := range c.groups {
-		for _, sub := range subscriptions {
-			if sub.scope == scope && otherGroup != group {
+	for otherGroup, bindings := range c.groups {
+		for _, binding := range bindings {
+			if binding.Subscription.ConsumerScope == scope && otherGroup != group {
 				return fmt.Errorf("%w: consumer scope %q is already registered", ErrInvalidConfig, scope)
 			}
 		}
@@ -192,21 +183,11 @@ func (c *Catalog) groupNames() []string {
 	return groups
 }
 
-func (c *Catalog) bindings(group, env string) ([]consumer.RouteBinding, error) {
-	subs := c.groups[group]
-	bindings := make([]consumer.RouteBinding, 0, len(subs))
-	for _, sub := range subs {
-		bindings = append(bindings, consumer.RouteBinding{
-			Subscription: event.SubscriptionDescriptor{
-				ConsumerScope: sub.scope,
-				EventType:     sub.descriptor.EventType,
-				HandlerMode:   event.HandlerModeTransactional,
-				Capabilities:  sub.capabilities,
-			},
-			AllowedEnv:    env,
-			Handler:       sub.handler,
-			ResultHandler: sub.resultHandler,
-		})
+// 每个实例只在自己的副本上设置环境，避免污染共享注册表。
+func (c *Catalog) bindings(group, env string) []consumer.RouteBinding {
+	bindings := slices.Clone(c.groups[group])
+	for i := range bindings {
+		bindings[i].AllowedEnv = env
 	}
-	return bindings, nil
+	return bindings
 }

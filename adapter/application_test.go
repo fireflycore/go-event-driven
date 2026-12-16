@@ -3,13 +3,59 @@ package adapter
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/go-event-driven/receipt"
+	"github.com/fireflycore/go-micro/app"
+	"github.com/fireflycore/gormx/tx"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
+
+// 仅覆盖 GORM 方言名，测试不连接数据库或消息服务。
+type unsupportedDialector struct{ gorm.Dialector }
+
+func (unsupportedDialector) Name() string { return "mysql" }
+
+func TestApplicationRejectsUnsupportedStorageBeforeBrokerSetup(t *testing.T) {
+	db, err := gorm.Open(unsupportedDialector{postgres.Open("host=localhost dbname=offline")}, &gorm.Config{
+		DisableAutomaticPing: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	manager, err := tx.NewManager(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := RegisterEvents(DeclarePublish(applicationTestDescriptor("updated")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := ApplicationConfig{
+		Enabled:   true,
+		URL:       "tls://broker.example:4222",
+		CertDir:   t.TempDir(),
+		Publisher: &PublishConfig{Stream: "EVENTS"},
+	}
+	identity := &app.Config{
+		Id:  "publisher",
+		Env: "test",
+	}
+	application, err := NewApplication(cfg, identity, manager, catalog, nil)
+	if application != nil || !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), "PostgreSQL") || !strings.Contains(err.Error(), "mysql") {
+		t.Fatalf("expected a storage configuration error before credential loading, got %v", err)
+	}
+}
 
 func applicationTestDescriptor(name string) event.EventDescriptor {
 	return event.EventDescriptor{
@@ -63,9 +109,15 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 		t.Fatal("catalog could be modified after construction")
 	}
 
-	bindings, err := catalog.bindings("projections", "test")
-	if err != nil || len(bindings) != 2 {
-		t.Fatalf("bindings=%v, error=%v", bindings, err)
+	bindings := catalog.bindings("projections", "test")
+	if len(bindings) != 2 {
+		t.Fatalf("bindings=%v", bindings)
+	}
+	other := catalog.bindings("projections", "other")
+	for i := range bindings {
+		if bindings[i].AllowedEnv != "test" || other[i].AllowedEnv != "other" || catalog.groups["projections"][i].AllowedEnv != "" {
+			t.Fatal("instances changed a shared subscription binding")
+		}
 	}
 	for _, binding := range bindings {
 		if err := binding.Handler(context.Background(), &event.Envelope{
@@ -74,9 +126,9 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	auditBindings, err := catalog.bindings("audit", "test")
-	if err != nil || len(auditBindings) != 1 {
-		t.Fatalf("auditBindings=%v err=%v", auditBindings, err)
+	auditBindings := catalog.bindings("audit", "test")
+	if len(auditBindings) != 1 {
+		t.Fatalf("auditBindings=%v", auditBindings)
 	}
 	res, err := auditBindings[0].ResultHandler(context.Background(), &event.Envelope{EventType: auditFact.EventType})
 	if err != nil || res.ResultCode != "TASK_ACCEPTED" {
@@ -117,7 +169,9 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 	if err := valid.validate(catalog, identity); err != nil {
 		t.Fatal(err)
 	}
-	_ = observedReceipts
+	if observedReceipts != 0 {
+		t.Fatal("registration invoked the receipt observer")
+	}
 }
 
 func TestApplicationRejectsAmbiguousRegistrationsAndBindings(t *testing.T) {
@@ -179,6 +233,37 @@ func TestApplicationRejectsAmbiguousRegistrationsAndBindings(t *testing.T) {
 		ServiceAppId: "application",
 	}); err == nil {
 		t.Fatal("independent groups were allowed to share a quarantine intake scope")
+	}
+}
+
+func TestApplicationFetchBatch(t *testing.T) {
+	catalog, err := RegisterEvents(Subscribe("orders", "orders.sync", applicationTestDescriptor("updated"),
+		func(context.Context, *event.Envelope) error { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := event.ProducerIdentity{Env: "test", ServiceAppId: "application"}
+	for _, tc := range []struct {
+		events, receipts int
+		wantErr          error
+	}{
+		{0, 0, nil},
+		{1, 1, nil},
+		{16, 1, nil},
+		{-1, 1, ErrInvalidConfig},
+		{1, -1, ErrInvalidConfig},
+	} {
+		config := ApplicationConfig{
+			Enabled: true, URL: "tls://broker.example:4222", CertDir: "certs",
+			Subscriptions: map[string]SubscriptionConfig{
+				"orders": {Stream: "EVENTS", Consumer: "ORDERS", FetchBatch: tc.events},
+			},
+			Receipt: &ReceiptConfig{ReceiveStream: "RECEIPTS", ReceiveConsumer: "APP", FetchBatch: tc.receipts},
+		}
+		err := config.validate(catalog, identity)
+		if !errors.Is(err, tc.wantErr) {
+			t.Fatalf("fetch batches %+v: %v", tc, err)
+		}
 	}
 }
 

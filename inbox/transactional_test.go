@@ -13,6 +13,7 @@ import (
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
+	"github.com/fireflycore/go-event-driven/reconcile"
 	"github.com/fireflycore/gormx/tx"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -248,5 +249,76 @@ func TestCommitUncertainPropagatesWithoutFiringReceiptWakeup(t *testing.T) {
 	}
 	if notified {
 		t.Fatal("receipt relay wakeup must not fire when root commit outcome is uncertain")
+	}
+}
+
+func TestReconcileSharesInboxTransaction(t *testing.T) {
+	for _, mode := range []string{"success", "verification failure", "commit uncertain"} {
+		t.Run(mode, func(t *testing.T) {
+			mgr, st := newTestMgr(t)
+			if mode == "commit uncertain" {
+				st.failCommitAt = 2
+				st.commitErr = errors.New("lost commit reply")
+			}
+			notified := false
+			proc, err := inbox.NewTransactionalProcessor(mgr, "orders.projection",
+				inbox.WithReceiptOptions(inbox.ReceiptOptions{
+					Enabled:         true,
+					Env:             "dev",
+					ExecutorService: "projection_svc",
+					NotifyRelay:     func() { notified = true },
+				}),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			published := false
+			result, err := proc.ProcessWithResult(t.Context(), sampleEnvelope(t), func(scope context.Context, env *event.Envelope) (event.HandlerResult, error) {
+				want := reconcile.Snapshot{
+					Key:     env.AggregateId,
+					Version: env.AggregateVersion,
+					Digest:  "created",
+				}
+				local := reconcile.State{
+					Applied:      reconcile.Snapshot{Key: want.Key},
+					ActualDigest: "empty",
+				}
+				status, err := reconcile.Sync(scope, mgr, want, func(ctx context.Context) (reconcile.State, error) {
+					if !mgr.IsActiveTx(ctx) {
+						t.Fatal("read outside transaction")
+					}
+					return local, nil
+				}, func(ctx context.Context) error {
+					local.Applied = want
+					if mode != "verification failure" {
+						local.ActualDigest = want.Digest
+					}
+					return mgr.RegisterAfterCommit(ctx, func(context.Context) { published = true })
+				})
+				if published || notified {
+					t.Fatal("ran hook before root commit")
+				}
+				if err != nil {
+					return event.HandlerResult{}, err
+				}
+				return event.SucceededResult(string(status), "", want.Key), nil
+			})
+			receiptWritten := strings.Contains(strings.Join(st.queries, "\n"), "sys_event_receipt_outbox")
+			switch mode {
+			case "success":
+				if err != nil || result.Outcome != event.OutcomeSucceeded || result.ResultCode != "APPLIED" ||
+					!published || !notified || !receiptWritten || st.commits != 2 || st.rollbacks != 0 {
+					t.Fatalf("expected only claim and root commits: result=%+v err=%v state=%+v", result, err, st)
+				}
+			case "verification failure":
+				if !errors.Is(err, reconcile.ErrVerificationFailed) || published || notified || receiptWritten || st.rollbacks != 1 {
+					t.Fatalf("expected rollback without a receipt: err=%v state=%+v", err, st)
+				}
+			case "commit uncertain":
+				if !tx.IsCommitUncertain(err) || published || notified || !receiptWritten || result.Outcome != "" {
+					t.Fatalf("unexpected confirmation: result=%+v err=%v state=%+v", result, err, st)
+				}
+			}
+		})
 	}
 }

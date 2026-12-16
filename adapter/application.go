@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
@@ -26,6 +28,8 @@ type Application struct {
 	outbox *OutboxAdapter
 	// sqlDB 为只读查询发布、执行、尝试与回执记录复用的数据库连接池。
 	sqlDB *sql.DB
+	// txManager 用于校验等待回执的上下文已经离开发布事务。
+	txManager *tx.Manager
 	// receiptStore 为发布方已收回执归集只读查询存储。
 	receiptStore *receipt.PGReceiverStore
 	// publications 记录已声明允许发布的事件白名单映射。
@@ -120,6 +124,52 @@ func (a *Application) QueryPublication(ctx context.Context, eventId string) (Pub
 		Receipts:                   receipts,
 		ExpectedSubscriptionsKnown: false,
 	}, nil
+}
+
+// WaitReceipt 在发布事务提交后，等待指定逻辑订阅的持久化回执。ctx 需设置截止时间。
+// 返回已归集的最新修订，包括拒绝和隔离。取消或超时仅结束本次等待，不撤销发布。
+func (a *Application) WaitReceipt(ctx context.Context, eventId, subscriptionId string) (receipt.ReceivedRecord, error) {
+	if a == nil || a.receiptStore == nil || a.txManager == nil {
+		return receipt.ReceivedRecord{}, fmt.Errorf("%w: application event storage is not enabled", ErrInvalidConfig)
+	}
+	if ctx == nil {
+		return receipt.ReceivedRecord{}, fmt.Errorf("%w: WaitReceipt requires a context", ErrInvalidConfig)
+	}
+	if err := inbox.RequireNoTransaction(ctx, a.txManager); err != nil {
+		return receipt.ReceivedRecord{}, fmt.Errorf("adapter: wait for receipts outside the transaction: %w", err)
+	}
+	if strings.TrimSpace(subscriptionId) == "" || strings.ContainsAny(subscriptionId, " \t\r\n") {
+		return receipt.ReceivedRecord{}, ErrInvalidConsumerScope
+	}
+	if err := ctx.Err(); err != nil {
+		return receipt.ReceivedRecord{}, err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return receipt.ReceivedRecord{}, fmt.Errorf("%w: WaitReceipt requires a context deadline", ErrInvalidConfig)
+	}
+
+	// 先查已落库的回执。共享接收进度时，另一实例可能已经归集了结果。
+	const maxDelay = 200 * time.Millisecond
+	delay := 10 * time.Millisecond
+	for {
+		rec, err := a.receiptStore.GetBySubscription(ctx, eventId, subscriptionId)
+		if err == nil {
+			return rec, nil
+		}
+		// 驱动取消在途查询时可能返回数据库错误，保留调用方的取消或超时语义。
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return receipt.ReceivedRecord{}, ctxErr
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return receipt.ReceivedRecord{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return receipt.ReceivedRecord{}, ctx.Err()
+		case <-time.After(delay):
+			delay = min(2*delay, maxDelay)
+		}
+	}
 }
 
 // QueryExecutions 按逻辑订阅、状态与时间范围查询持久化执行记录。

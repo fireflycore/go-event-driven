@@ -49,6 +49,8 @@ type SubscriptionConfig struct {
 	Role string `json:"role,omitempty"`
 	// IntakeScope 为坏消息或未路由消息隔离归集时使用的稳定作用域标识。
 	IntakeScope string `json:"intake_scope,omitempty"`
+	// FetchBatch 为一次拉取的事件数。0 沿用默认批量，1 收到单条就开始处理。
+	FetchBatch int `json:"fetch_batch,omitempty"`
 }
 
 // ReceiptConfig 配置独立回执控制通道（rcpt.<env>.<source_service>），与业务事件 Stream/Consumer 物理分离。
@@ -63,6 +65,8 @@ type ReceiptConfig struct {
 	ReceiveConsumer string `json:"receive_consumer,omitempty"`
 	// ReceiveRole 为回执接收连接使用的凭证角色名（默认复用 consumer）。
 	ReceiveRole string `json:"receive_role,omitempty"`
+	// FetchBatch 只控制回执接收，0 沿用默认批量，1 收到单条就开始归集。
+	FetchBatch int `json:"fetch_batch,omitempty"`
 }
 
 func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIdentity) error {
@@ -102,6 +106,9 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 		if !exists {
 			return fmt.Errorf("%w: missing subscription group %q", ErrInvalidConfig, group)
 		}
+		if config.FetchBatch < 0 {
+			return fmt.Errorf("%w: subscription %q fetch_batch must be non-negative", ErrInvalidConfig, group)
+		}
 		if err := natsjs.DefaultConsumerConfig(config.Stream, config.Consumer, identity.Env).Validate(); err != nil {
 			return err
 		}
@@ -113,11 +120,7 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 			return fmt.Errorf("%w: groups %q and %q share a durable consumer", ErrInvalidConfig, previous, group)
 		}
 		bound[key] = group
-		bindings, err := catalog.bindings(group, identity.Env)
-		if err != nil {
-			return err
-		}
-		for _, binding := range bindings {
+		for _, binding := range catalog.groups[group] {
 			if _, err := catalog.registry.ValidateSubscription(binding.Subscription); err != nil {
 				return err
 			}
@@ -129,9 +132,9 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 		if previous, exists := intakes[intake]; exists {
 			return fmt.Errorf("%w: groups %q and %q share an intake scope", ErrInvalidConfig, previous, group)
 		}
-		for _, subscriptions := range catalog.groups {
-			for _, sub := range subscriptions {
-				if sub.scope == intake {
+		for _, bindings := range catalog.groups {
+			for _, binding := range bindings {
+				if binding.Subscription.ConsumerScope == intake {
 					return fmt.Errorf("%w: intake scope %q conflicts with a handler scope", ErrInvalidConfig, intake)
 				}
 			}
@@ -139,6 +142,9 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 		intakes[intake] = group
 	}
 	if c.Receipt != nil {
+		if c.Receipt.FetchBatch < 0 {
+			return fmt.Errorf("%w: receipt fetch_batch must be non-negative", ErrInvalidConfig)
+		}
 		if c.Receipt.PublishStream != "" {
 			if err := natsjs.DefaultPublisherConfig(c.Receipt.PublishStream, "").Validate(); err != nil {
 				return err

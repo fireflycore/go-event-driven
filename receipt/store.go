@@ -18,14 +18,11 @@ func AppendPendingInTx(txDB *gorm.DB, env *Envelope, targetSubject string, now t
 	if txDB == nil {
 		return errors.New("receipt: nil tx db")
 	}
-	if err := ValidateEnvelope(env); err != nil {
+	raw, err := MarshalEnvelope(env)
+	if err != nil {
 		return err
 	}
 	if _, _, err := ParseSubject(targetSubject); err != nil {
-		return err
-	}
-	raw, err := MarshalEnvelope(env)
-	if err != nil {
 		return err
 	}
 	if now.IsZero() {
@@ -121,23 +118,17 @@ func (q *PGOutboxQueue) ClaimPending(ctx context.Context, limit int, lease time.
 	var out []PendingRecord
 	for rows.Next() {
 		var rec PendingRecord
-		var outcome string
-		var status string
-		var lu sql.NullTime
+		var expiry time.Time
 		if err := rows.Scan(
 			&rec.ReceiptId, &rec.EventId, &rec.EventType, &rec.SubscriptionId, &rec.ResultRevision,
-			&outcome, &rec.ResultCode, &rec.ResultSummary, &rec.ResultRef,
+			&rec.Outcome, &rec.ResultCode, &rec.ResultSummary, &rec.ResultRef,
 			&rec.SourceService, &rec.TargetSubject, &rec.PayloadBytes,
-			&status, &rec.ClaimToken, &rec.RetryCount, &rec.NextRetryAt, &lu, &rec.LastError, &rec.CreatedAt,
+			&rec.Status, &rec.ClaimToken, &rec.RetryCount, &rec.NextRetryAt, &expiry, &rec.LastError, &rec.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("receipt: scan pending: %w", err)
 		}
-		rec.Outcome = event.ExecutionOutcome(outcome)
-		rec.Status = OutboxStatus(status)
-		if lu.Valid {
-			t := lu.Time.UTC()
-			rec.LockedUntil = &t
-		}
+		expiry = expiry.UTC()
+		rec.LockedUntil = &expiry
 		out = append(out, rec)
 	}
 	return out, rows.Err()
@@ -235,19 +226,44 @@ func (s *PGReceiverStore) SaveReceived(ctx context.Context, env *Envelope, now t
 	return n > 0, err
 }
 
+const selectReceived = `
+	SELECT receipt_id, event_id, event_type, consumer_scope, result_revision,
+	       outcome, result_code, result_summary, result_ref,
+	       executor_service, executor_instance, executor_region,
+	       occurred_at, received_at, updated_at
+	FROM sys_event_receipt_received
+	WHERE event_id = $1`
+
+func scanReceived(row interface{ Scan(...any) error }) (ReceivedRecord, error) {
+	var rec ReceivedRecord
+	if err := row.Scan(
+		&rec.ReceiptId, &rec.EventId, &rec.EventType, &rec.SubscriptionId, &rec.ResultRevision,
+		&rec.Outcome, &rec.ResultCode, &rec.ResultSummary, &rec.ResultRef,
+		&rec.ExecutorService, &rec.ExecutorInstance, &rec.ExecutorRegion,
+		&rec.OccurredAt, &rec.ReceivedAt, &rec.UpdatedAt,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return ReceivedRecord{}, err
+		}
+		return ReceivedRecord{}, fmt.Errorf("receipt: scan received: %w", err)
+	}
+	return rec, nil
+}
+
+// GetBySubscription 按回执表复合主键读取最新修订，尚未归集时返回 sql.ErrNoRows。
+func (s *PGReceiverStore) GetBySubscription(ctx context.Context, eventId, subscriptionId string) (ReceivedRecord, error) {
+	if err := event.ValidateEventId(eventId); err != nil {
+		return ReceivedRecord{}, err
+	}
+	row := s.db.QueryRowContext(ctx, selectReceived+` AND consumer_scope = $2`, eventId, subscriptionId)
+	return scanReceived(row)
+}
+
 func (s *PGReceiverStore) ListByEventId(ctx context.Context, eventId string) ([]ReceivedRecord, error) {
 	if err := event.ValidateEventId(eventId); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT receipt_id, event_id, event_type, consumer_scope, result_revision,
-		       outcome, result_code, result_summary, result_ref,
-		       executor_service, executor_instance, executor_region,
-		       occurred_at, received_at, updated_at
-		FROM sys_event_receipt_received
-		WHERE event_id = $1
-		ORDER BY received_at ASC, consumer_scope ASC
-	`, eventId)
+	rows, err := s.db.QueryContext(ctx, selectReceived+` ORDER BY received_at ASC, consumer_scope ASC`, eventId)
 	if err != nil {
 		return nil, fmt.Errorf("receipt: list received for %s: %w", eventId, err)
 	}
@@ -255,17 +271,10 @@ func (s *PGReceiverStore) ListByEventId(ctx context.Context, eventId string) ([]
 
 	var out []ReceivedRecord
 	for rows.Next() {
-		var rec ReceivedRecord
-		var outcome string
-		if err := rows.Scan(
-			&rec.ReceiptId, &rec.EventId, &rec.EventType, &rec.SubscriptionId, &rec.ResultRevision,
-			&outcome, &rec.ResultCode, &rec.ResultSummary, &rec.ResultRef,
-			&rec.ExecutorService, &rec.ExecutorInstance, &rec.ExecutorRegion,
-			&rec.OccurredAt, &rec.ReceivedAt, &rec.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("receipt: scan received: %w", err)
+		rec, err := scanReceived(rows)
+		if err != nil {
+			return nil, err
 		}
-		rec.Outcome = event.ExecutionOutcome(outcome)
 		out = append(out, rec)
 	}
 	return out, rows.Err()

@@ -30,11 +30,16 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 	if err != nil {
 		return err
 	}
+	// 当前队列、回执和隔离存储使用 PostgreSQL 专用 SQL，连接消息服务前检查方言。
+	if dialect := db.Dialector.Name(); dialect != "postgres" {
+		return fmt.Errorf("%w: event storage requires PostgreSQL, got %q", ErrInvalidConfig, dialect)
+	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		return err
 	}
 	a.sqlDB = sqlDB
+	a.txManager = manager
 	a.receiptStore, err = receipt.NewPGReceiverStore(sqlDB)
 	if err != nil {
 		return err
@@ -95,15 +100,9 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		}
 		metricsConfig.OutboxCounter = queue
 
-		publications := event.NewRegistry()
-		a.publications = make(map[string]event.EventDescriptor, len(catalog.publications))
-		for eventType, descriptor := range catalog.publications {
-			if err := publications.Register(descriptor); err != nil {
-				return err
-			}
-			a.publications[eventType] = descriptor
-		}
-		builder, err := event.NewBuilder(identity, publications)
+		// Publish 先检查发布声明，构建器复用注册时已校验的契约。
+		a.publications = catalog.publications
+		builder, err := event.NewBuilder(identity, catalog.registry)
 		if err != nil {
 			return err
 		}
@@ -119,7 +118,6 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 	}
 
 	// 可选装配独立控制回执通道（发布方接收 + 消费方待发中继）。
-	var receiptWakeup *outbox.WakeupSignal
 	receiptOpts := inbox.ReceiptOptions{
 		Env:              identity.Env,
 		ExecutorService:  identity.ServiceAppId,
@@ -143,21 +141,14 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		if err != nil {
 			return err
 		}
-		receiptWakeup = outbox.NewWakeupSignal()
+		receiptWakeup := outbox.NewWakeupSignal()
 		rcptRelay, err := receipt.NewRelayWorker(rcptQueue, &natsReceiptPublisher{pub: rcptPub}, receipt.DefaultRelayConfig(), receiptWakeup.C())
 		if err != nil {
 			return err
 		}
 		options = append(options, WithWorker("receipt_relay", rcptRelay))
-		receiptOpts = inbox.ReceiptOptions{
-			Enabled:          true,
-			Env:              identity.Env,
-			ExecutorService:  identity.ServiceAppId,
-			ExecutorInstance: identity.InstanceId,
-			ExecutorRegion:   identity.HomeRegion,
-			NotifyRelay:      receiptWakeup.Notify,
-		}
-
+		receiptOpts.Enabled = true
+		receiptOpts.NotifyRelay = receiptWakeup.Notify
 	}
 	if config.Receipt != nil && config.Receipt.ReceiveStream != "" && config.Receipt.ReceiveConsumer != "" {
 		js, err := connect(credentialRole(config.Receipt.ReceiveRole, "consumer"))
@@ -173,6 +164,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 			return err
 		}))
 		rcptReceiver, err := receipt.NewReceiverWorker(&natsReceiptSource{pull: rcptPull}, a.receiptStore, receipt.ReceiverConfig{
+			FetchBatch:      config.Receipt.FetchBatch,
 			ExpectedEnv:     identity.Env,
 			ExpectedService: identity.ServiceAppId,
 		}, catalog.receiptObserver)
@@ -229,18 +221,14 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 	replayers := make(map[string]quarantine.Replayer)
 	for _, group := range groups {
 		subscription := config.Subscriptions[group]
-		bindings, err := catalog.bindings(group, identity.Env)
-		if err != nil {
-			return err
-		}
+		bindings := catalog.bindings(group, identity.Env)
 		options = append(options, WithPrecheck("consumer."+group, applicationConsumerPrecheck(pulls[group], catalog.registry, bindings)))
 		intakeScope := subscription.intakeScope(identity.ServiceAppId, group)
-		runnerOpts := []consumer.RunnerOption{
+		runner, err := consumer.NewRunner(pulls[group], catalog.registry, manager, consumer.Config{BatchSize: subscription.FetchBatch}, bindings,
 			consumer.WithQuarantine(quarantineStore, consumer.DefaultQuarantineConfig(intakeScope)),
 			consumer.WithHooks(NewConsumerHooks(log, metrics)),
-		}
-		runnerOpts = append(runnerOpts, consumer.WithReceiptOptions(receiptOpts))
-		runner, err := consumer.NewRunner(pulls[group], catalog.registry, manager, consumer.DefaultConfig(), bindings, runnerOpts...)
+			consumer.WithReceiptOptions(receiptOpts),
+		)
 		if err != nil {
 			return err
 		}

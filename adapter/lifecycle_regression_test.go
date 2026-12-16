@@ -5,8 +5,101 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestApplicationDisabledIsReady(t *testing.T) {
+	app, err := NewApplication(ApplicationConfig{}, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.Status().Enabled || !app.Ready() {
+		t.Fatalf("disabled application: %+v", app.Status())
+	}
+}
+
+func TestApplicationRunPrecheckFailure(t *testing.T) {
+	failure := errors.New("binding unavailable")
+	cleaned := false
+	rt, err := NewRuntime(DefaultRuntimeConfig(),
+		WithPrecheck("binding", func(context.Context) error { return failure }),
+		WithCleanup("connection", func(context.Context) error {
+			cleaned = true
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := &Application{runtime: rt}
+	err = app.Run(t.Context())
+	if !errors.Is(err, ErrPrecheckFailed) || !errors.Is(err, failure) || app.Ready() || !cleaned {
+		t.Fatalf("err=%v status=%+v cleaned=%v", err, app.Status(), cleaned)
+	}
+}
+
+// 应用入口需要向托管服务报告后台异常，并在正常停机时等待资源回收。
+func TestApplicationRunLifecycle(t *testing.T) {
+	t.Run("worker failed", func(t *testing.T) {
+		testApplicationRun(t, errors.New("receiver failed"))
+	})
+	t.Run("graceful stop", func(t *testing.T) {
+		testApplicationRun(t, nil)
+	})
+}
+
+func testApplicationRun(t *testing.T, workerErr error) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		prechecked := make(chan struct{})
+		failed := make(chan struct{})
+		cleanups := 0
+		rt, err := NewRuntime(DefaultRuntimeConfig(),
+			WithPrecheck("binding", func(context.Context) error {
+				<-prechecked
+				return nil
+			}),
+			WithWorker("receiver", funcWorker{fn: func(ctx context.Context) error {
+				select {
+				case <-failed:
+					return workerErr
+				case <-ctx.Done():
+					return nil
+				}
+			}}),
+			WithCleanup("connection", func(context.Context) error {
+				cleanups++
+				return nil
+			}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := &Application{runtime: rt}
+		done := make(chan error, 1)
+		go func() { done <- app.Run(t.Context()) }()
+		synctest.Wait()
+		if !app.Status().Enabled || app.Ready() {
+			t.Fatal("event runtime must be enabled but not ready during precheck")
+		}
+		close(prechecked)
+		synctest.Wait()
+		if !app.Ready() {
+			t.Fatal("event runtime not ready after successful precheck")
+		}
+
+		if workerErr != nil {
+			close(failed)
+		} else if err := app.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, workerErr) || app.Ready() || cleanups != 1 {
+			t.Fatalf("err=%v status=%+v cleanups=%d", err, app.Status(), cleanups)
+		}
+	})
+}
 
 func TestStopDuringStartupCannotReviveWorkers(t *testing.T) {
 	entered := make(chan struct{})

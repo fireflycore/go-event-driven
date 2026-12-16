@@ -6,6 +6,18 @@
 go test -race -count=1 ./...
 ```
 
+单独验证 `WaitReceipt` 可运行 `go test -race -count=1 -run '^TestWaitReceipt' ./adapter`。用例通过内存 SQL 驱动和虚拟时间检查复合主键查询、三类回执、退避、取消、超时后重查、跨库隔离、查询失败及事务上下文边界。
+
+## 离线验证快照对账
+
+```bash
+go test -race -shuffle=on -count=20 ./reconcile ./inbox
+```
+
+- [授权样例](reconcile/authorization_test.go)从 V1 授权 A、B 开始，模拟 V2 写入失败，后台直接用 V3 补齐 A、D，跳过迟到的 V2。再模拟同版本规则缺失和多余。最后 V4 撤权事件和首次对账都失败，恢复后仅靠周期对账清空受管授权，下一轮无重复写入。仅有版本、丢失全部或部分规则的快照均被拒绝。带有来源端空集摘要时，`nil` 和空切片都能表达同一份撤权快照。冻结和人工规则始终保留。
+- [快照测试](reconcile/snapshot_test.go)覆盖跨租户键、版本溢出和冲突、读写失败、写后复查和提交未明。[周期测试](reconcile/worker_test.go)通过虚拟时间验证启动即运行、慢任务不重叠、失败上报和运行时取消。业务回调记录处理进度，首轮在 B 失败，下一轮从 B 继续，实际顺序为 A、B、B、C。
+- [Inbox 测试](inbox/transactional_test.go)中的 `TestReconcileSharesInboxTransaction` 使用 gormx 和内存 SQL 驱动，检查消费事务、待发回执与提交后钩子的边界。以上用例不连接真实服务，也不验证生产仓储的锁和策略归属。
+
 ## 准备连接配置和证书
 
 复制配置示例，填写测试环境的 PostgreSQL、NATS 连接信息：
@@ -61,6 +73,7 @@ go test -tags=integration -race -p=1 -count=1 -v ./...
 | `outbox` | `postgres`，另需不同的 `secondary_database` |
 | `natsjs` | `nats`，仅 publisher 角色 |
 | `consumer`、`adapter` | `postgres` 和 NATS 发布/消费角色 |
+| `adapter` 的 `TestRemoteApplicationReceiptAcrossDatabases` | 在回执配置基础上另需 `postgres.secondary_database`，必须与 `postgres.database` 不同 |
 
 数据库账号需有创建/删除测试 schema、建表和读写权限；测试只清理自己创建的 schema。测试在隔离 schema 中按 `entity.Models()` 执行 GORM AutoMigrate，覆盖实体主键、索引、状态约束、审计外键和重复初始化保留数据。测试不自动部署数据库或消息服务。
 
@@ -74,7 +87,13 @@ go test -tags=integration -race -p=1 -count=1 -v ./...
 go test -tags=integration -race -count=1 -v -run 'TestRemoteApplication.*Receipt' ./adapter
 ```
 
-覆盖发布、执行与回执持久化闭环，两实例共享消费时的失败回滚、重试与重复投递，以及运行时重建后恢复待发事件和未读回执。运行时重建用例不代表跨地区网络或宿主机崩溃验收通过。
+覆盖发布、执行与回执持久化闭环，两实例共享消费时的失败回滚、重试与重复投递，以及运行时重建后恢复待发事件和未读回执。测试通过 `WaitReceipt` 等待指定订阅，与 `QueryPublication` 对照回执标识，并在第二个实例上读取同一事件的结果。运行时重建用例不代表跨地区网络或宿主机崩溃验收通过。
+
+双库用例让发布服务使用 `postgres.database`，消费服务使用 `postgres.secondary_database`，两端分别初始化临时 schema 和事务管理器。用例按事件标识检查两边的记录归属，并核对执行实例、结果修订和回执编号。未配置第二个数据库时，其他单库回执用例仍可运行。
+
+```bash
+go test -tags=integration -race -count=1 -v -run '^TestRemoteApplicationReceiptAcrossDatabases$' ./adapter
+```
 
 配置可放在其他目录：
 
