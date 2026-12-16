@@ -198,7 +198,7 @@ func (r *stubEmptyRows) Next([]driver.Value) error {
 	return io.EOF
 }
 
-func openStubGormDB(t *testing.T) (*gorm.DB, *stubDBState) {
+func openStubGormDB(t testing.TB) (*gorm.DB, *stubDBState) {
 	t.Helper()
 	state := &stubDBState{}
 	sqlDB := sql.OpenDB(&stubConnector{
@@ -219,7 +219,7 @@ func openStubGormDB(t *testing.T) (*gorm.DB, *stubDBState) {
 	return db, state
 }
 
-func newTestBuilder(t *testing.T) *event.Builder {
+func newTestBuilder(t testing.TB) *event.Builder {
 	t.Helper()
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
@@ -273,6 +273,9 @@ func drainSignalCount(ch <-chan struct{}) int {
 }
 
 func TestStoreConstructionDoesNotAccessDB(t *testing.T) {
+	if _, err := outbox.NewQueue(nil); !errors.Is(err, tx.ErrNilDB) {
+		t.Fatalf("missing relay transaction manager: %v", err)
+	}
 	db, state := openStubGormDB(t)
 	mgr, err := tx.NewManager(db)
 	if err != nil {
@@ -709,5 +712,35 @@ func TestStoreWakeupCoalescingNonBlockingAndOptionValidation(t *testing.T) {
 	}
 	if panicCaptured != "notifier crashed" {
 		t.Fatalf("expected notifier panic captured by gormx/tx, got %v", panicCaptured)
+	}
+}
+
+// 通过内存驱动测量构建事件到 Outbox 写入的完整 Go 开销，不计 PostgreSQL 网络耗时。
+func BenchmarkAppendWithId(b *testing.B) {
+	db, state := openStubGormDB(b)
+	manager, err := tx.NewManager(db)
+	if err != nil {
+		b.Fatal(err)
+	}
+	store, err := outbox.NewStore(manager, newTestBuilder(b))
+	if err != nil {
+		b.Fatal(err)
+	}
+	payload := make([]byte, 64<<10)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	err = manager.InRootTx(b.Context(), func(ctx context.Context) error {
+		for b.Loop() {
+			if _, err := store.AppendWithId(ctx, "lhdht.user.disabled.v1", payload,
+				outbox.WithTenant("tenant_1"), outbox.WithAggregate("app_user", "tenant_1:user", 1)); err != nil {
+				return err
+			}
+			state.execArgs = state.execArgs[:0]
+			state.execQueries = state.execQueries[:0]
+		}
+		return nil
+	})
+	if err != nil {
+		b.Fatal(err)
 	}
 }

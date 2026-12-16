@@ -46,7 +46,7 @@ go-event-driven/
       consumer.json
 ```
 
-配置格式见 [conf/test.example.json](conf/test.example.json)。证书路径和 `nats.cert_dir` 相对配置文件所在目录。PostgreSQL 不使用 TLS 时删除 `postgres.tls`；NATS 用例通过现有客户端使用双向 TLS。
+配置格式见 [conf/test.example.json](conf/test.example.json)。证书路径和 `nats.cert_dir` 相对配置文件所在目录。PostgreSQL 不使用 TLS 时删除 `postgres.tls`；NATS 用例由测试端通过 `natsx.New` 建立双向 TLS 连接，再向事件组件注入客户端。
 
 NATS 角色 JSON 提供账号及该角色允许使用的 Reply Inbox 前缀：
 
@@ -81,7 +81,9 @@ go test -tags=integration -race -p=1 -count=1 -v ./...
 
 默认复用 publisher/consumer；使用独立角色时，配置 `receipt_publish_role` / `receipt_receive_role`，并在同一 NATS 证书目录放置 `<角色>.pem`、`<角色>-key.pem`、`<角色>.json`。发送角色需要控制 Subject 发布及对应 Stream INFO 权限，接收角色需要对应 Stream/Consumer INFO、NEXT、ACK 和自身 Inbox 权限；运行账号不需要创建或修改资源的权限。
 
-仅运行回执验收：
+`TestApplicationBorrowsNATSOnFailure` 验证外部客户端在装配和预检失败后仍然可用。多实例测试让同一服务的两个事件实例共享连接，停止第一个实例后继续由第二个实例接收和确认消息。
+
+仅运行回执验收
 
 ```bash
 go test -tags=integration -race -count=1 -v -run 'TestRemoteApplication.*Receipt' ./adapter

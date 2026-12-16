@@ -91,20 +91,21 @@ func (stubSQLConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error)
 func (c stubSQLConn) ExecContext(_ context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	c.state.mu.Lock()
 	defer c.state.mu.Unlock()
-	if strings.Contains(q, "INSERT INTO sys_inbox") && len(args) >= 3 {
-		c.state.scope, _ = args[0].Value.(string)
-		c.state.eventId, _ = args[1].Value.(string)
-		c.state.eventType, _ = args[2].Value.(string)
-		c.state.token = 0
-	}
 	if strings.Contains(q, `SET "claim_token"`) {
 		c.state.token = 1
 	}
 	return driver.RowsAffected(1), nil
 }
-func (c stubSQLConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+func (c stubSQLConn) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	c.state.mu.Lock()
 	defer c.state.mu.Unlock()
+	if strings.Contains(q, `INSERT INTO "sys_inbox"`) && len(args) >= 3 {
+		c.state.scope, _ = args[0].Value.(string)
+		c.state.eventId, _ = args[1].Value.(string)
+		c.state.eventType, _ = args[2].Value.(string)
+		c.state.token = 0
+		return stubSQLRows{}, nil
+	}
 	if strings.Contains(q, "FROM sys_event_execution_attempt") {
 		return &stubQueryRows{
 			cols:   []string{"seq"},

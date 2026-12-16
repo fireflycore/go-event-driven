@@ -17,9 +17,6 @@ import (
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/gormx/tx"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 type testDelivery struct {
@@ -66,7 +63,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 	})
 
 	sqlDB := eventtest.OpenPostgres(t, cfg, schemaName)
-	eventtest.InitializeSchema(t, sqlDB)
+	gormDB := eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_q_projections (
 			aggregate_id TEXT   PRIMARY KEY,
@@ -77,14 +74,6 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		t.Fatalf("create projection table: %v", err)
 	}
 
-	gormDB, err := gorm.Open(postgres.New(postgres.Config{
-		Conn: sqlDB,
-	}), &gorm.Config{
-		Logger: gormlogger.Discard,
-	})
-	if err != nil {
-		t.Fatalf("open gorm: %v", err)
-	}
 	txMgr, err := tx.NewManager(gormDB)
 	if err != nil {
 		t.Fatalf("new tx manager: %v", err)
@@ -103,12 +92,12 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		curTime = curTime.Add(d)
 	}
 
-	qStore, err := quarantine.NewPGStore(
-		sqlDB,
+	qStore, err := quarantine.NewStore(
+		txMgr,
 		quarantine.WithStoreClock(nowFn),
 	)
 	if err != nil {
-		t.Fatalf("NewPGStore: %v", err)
+		t.Fatalf("NewStore: %v", err)
 	}
 
 	reg := event.NewRegistry()
@@ -130,7 +119,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		t.Fatalf("NewBuilder: %v", err)
 	}
 
-	var failMode atomic.Int32 // 0=ok, 1=fail
+	var failMode atomic.Int32 // 0=ok, 1=fail, 2=reject
 	var applyExecCount atomic.Int32
 
 	runner, err := consumer.NewRunner(
@@ -156,6 +145,9 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 				},
 				AllowedEnv: "it_m1",
 				Handler: func(txCtx context.Context, env *event.Envelope) error {
+					if failMode.Load() == 2 {
+						return event.NewRejection("DECLINED", "declined", "")
+					}
 					if failMode.Load() == 1 {
 						return errors.New("simulated business downstream bug")
 					}
@@ -181,6 +173,11 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			},
 		},
 		consumer.WithClock(nowFn),
+		consumer.WithReceiptOptions(inbox.ReceiptOptions{
+			Enabled:         true,
+			Env:             "it_m1",
+			ExecutorService: "authz",
+		}),
 		consumer.WithQuarantine(qStore, consumer.QuarantineConfig{
 			DefaultScope:        "authz.consumer",
 			MaxBusinessFailures: 2,
@@ -289,6 +286,39 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		})
 		if err != nil || len(list) != 1 || list[0].RecoveryKey != "event:"+prepared.EventId {
 			t.Fatalf("expected RETRY_PENDING resolved in tx, got list=%+v err=%v", list, err)
+		}
+	})
+
+	t.Run("rejection resolves retry after savepoint rollback", func(t *testing.T) {
+		prepared, err := builder.Build("it.user.disabled.v1", []byte("decline"), event.BuildInput{
+			Scope:     event.TenantScope("t1"),
+			Aggregate: event.AggregateRef{Type: "user", Id: "decline", Version: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer failMode.Store(0)
+		failMode.Store(1)
+		first := &testDelivery{subject: prepared.Subject, data: prepared.EnvelopeBytes, originRef: "it_m1:FF_IT_M1_EVENTS:1:101", deliveries: 1}
+		if err := runner.ProcessDelivery(ctx, first); err == nil || !first.naked {
+			t.Fatalf("first failure: %v %+v", err, first)
+		}
+		failMode.Store(2)
+		retry := &testDelivery{subject: first.subject, data: first.data, originRef: first.originRef, deliveries: 2}
+		if err := runner.ProcessDelivery(ctx, retry); err != nil || !retry.acked {
+			t.Fatalf("retry: %v %+v", err, retry)
+		}
+		var resolved bool
+		err = sqlDB.QueryRowContext(ctx, `
+			SELECT i.status = 'REJECTED' AND q.status = 'RESOLVED'
+				AND q.next_retry_at IS NULL AND q.resolved_at IS NOT NULL
+				AND r.outcome = 'REJECTED' AND r.result_code = 'DECLINED'
+			FROM sys_inbox i
+			JOIN sys_event_quarantine q USING (consumer_scope, event_id)
+			JOIN sys_event_receipt_outbox r USING (consumer_scope, event_id, result_revision)
+			WHERE i.event_id = $1`, prepared.EventId).Scan(&resolved)
+		if err != nil || !resolved {
+			t.Fatalf("inconsistent rejection, retry or receipt: %v", err)
 		}
 	})
 
@@ -583,6 +613,13 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		if err != nil || !check.AlreadyTaken {
 			t.Fatalf("intake record missing: %+v %v", check, err)
 		}
+		var intakeResult inbox.Record
+		if err := gormDB.Where("event_id = ?", prepared.EventId).Take(&intakeResult).Error; err != nil {
+			t.Fatal(err)
+		}
+		if intakeResult.ConsumerScope != "authz.consumer" || intakeResult.Status != inbox.StatusQuarantined || intakeResult.ResultCode != "UNBOUND_EVENT" {
+			t.Fatalf("unbound event must use intake scope: %+v", intakeResult)
+		}
 		// 新 Handler 已存在也不能由 Broker 重投绕过持久化隔离。
 		redelivery := &testDelivery{
 			subject:   prepared.Subject,
@@ -651,4 +688,30 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		}
 	})
 
+	t.Run("immediate quarantine replaces a pending retry only once", func(t *testing.T) {
+		input := quarantine.FailureInput{
+			ConsumerScope: "authz.consumer",
+			OriginRef:     "it_m1:FF_IT_M1_EVENTS:1:950",
+			Subject:       "evt.it_m1.firefly_it.user.disabled.v1.t1",
+			RawPayload:    []byte("payload"),
+			ReasonCode:    "BUSINESS_FAILURE",
+		}
+		first, err := qStore.RecordBusinessFailure(ctx, input, 3, nowFn().Add(time.Second))
+		if err != nil || first.ShouldTermAck || first.Status != quarantine.StatusRetryPending {
+			t.Fatalf("first failure: %+v err=%v", first, err)
+		}
+		advance(time.Second)
+		input.ReasonCode = "BINDING_MISMATCH"
+		for _, repeated := range []bool{false, true} {
+			got, err := qStore.QuarantineImmediately(ctx, input)
+			if err != nil || got.AlreadyTaken != repeated || !got.ShouldTermAck ||
+				got.RecordId != first.RecordId || got.Status != quarantine.StatusQuarantined || got.FailureCount != 2 {
+				t.Fatalf("repeated=%t decision=%+v err=%v", repeated, got, err)
+			}
+		}
+		rec, err := qStore.GetById(ctx, first.RecordId)
+		if err != nil || rec.NextRetryAt != nil || rec.ReasonCode != input.ReasonCode || !rec.UpdatedAt.Equal(nowFn()) {
+			t.Fatalf("unexpected quarantine state: %+v err=%v", rec, err)
+		}
+	})
 }

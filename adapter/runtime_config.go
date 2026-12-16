@@ -44,14 +44,17 @@ var (
 // PrecheckFunc 表示启动后台 Worker 前必须通过的只读门控检查（如迁移核验、Broker 绑定核验）。
 type PrecheckFunc func(ctx context.Context) error
 
-// CleanupFunc 表示所有后台 Worker 退出完成后的资源收尾函数（如关闭 NATS 连接、注销指标）。
+// CleanupFunc 表示所有后台 Worker 退出完成后的资源收尾函数（如注销指标）。
 type CleanupFunc func(ctx context.Context) error
 
 // RuntimeConfig 配置事件生命周期托管器。
 type RuntimeConfig struct {
-	GracePeriod     time.Duration
+	// GracePeriod 是停止流程等待任务退出与清理资源的总时限。
+	GracePeriod time.Duration
+	// PrecheckTimeout 是每个启动预检项的独立超时。
 	PrecheckTimeout time.Duration
-	Logger          *logger.ServerLogger
+	// Logger 由服务注入，记录预检失败及任务异常退出。
+	Logger *logger.ServerLogger
 }
 
 // DefaultRuntimeConfig 返回默认托管器配置。
@@ -84,18 +87,24 @@ func (c RuntimeConfig) Validate() error {
 }
 
 type namedPrecheck struct {
+	// name 是注册时用于去重和报告错误的名称。
 	name string
-	fn   PrecheckFunc
+	// fn 在启动前检查依赖是否可用。
+	fn PrecheckFunc
 }
 
 type namedWorker struct {
-	name   string
+	// name 是注册时用于去重和报告错误的名称。
+	name string
+	// worker 在运行时启动后执行，收到取消信号时退出。
 	worker Runnable
 }
 
 type namedCleanup struct {
+	// name 是注册时用于去重和报告错误的名称。
 	name string
-	fn   CleanupFunc
+	// fn 在停止时释放已装配的资源。
+	fn CleanupFunc
 }
 
 // RuntimeOption 向 Runtime 注册启动门控、后台 Worker 或退出清理项。
@@ -164,14 +173,20 @@ func WithCleanup(name string, fn CleanupFunc) RuntimeOption {
 
 // WorkerStatus 表示单个托管 Worker 的实时运行状态快照。
 type WorkerStatus struct {
-	Name      string       `json:"name"`
-	State     RuntimeState `json:"state"`
-	LastError string       `json:"last_error,omitempty"`
+	// Name 是任务注册时指定的名称。
+	Name string `json:"name"`
+	// State 表示该任务当前的运行状态。
+	State RuntimeState `json:"state"`
+	// LastError 记录导致任务异常退出的错误。
+	LastError string `json:"last_error,omitempty"`
 }
 
 // RuntimeStatus 表示事件托管运行时的状态快照，可直接暴露至 go-layout /ready 或 /info 端点。
 type RuntimeStatus struct {
-	State     RuntimeState   `json:"state"`
-	StartedAt *time.Time     `json:"started_at,omitempty"`
-	Workers   []WorkerStatus `json:"workers"`
+	// State 表示运行时整体状态。
+	State RuntimeState `json:"state"`
+	// StartedAt 是通过预检后开始执行任务的时间，未启动时为空。
+	StartedAt *time.Time `json:"started_at,omitempty"`
+	// Workers 按注册顺序列出各任务的状态。
+	Workers []WorkerStatus `json:"workers"`
 }

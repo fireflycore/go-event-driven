@@ -27,8 +27,8 @@ var (
 	// ErrInvalidAggregateVersion 表示聚合版本号非法（例如顺序事件版本为 0 或数据库读取负值）。
 	ErrInvalidAggregateVersion = errors.New("event: invalid aggregate_version")
 
-	// ErrVersionOverflow 表示 Go uint64 版本号超过 PostgreSQL BIGINT 安全上限（math.MaxInt64）。
-	ErrVersionOverflow = errors.New("event: version exceeds PostgreSQL BIGINT max (int64)")
+	// ErrVersionOverflow 表示 Go uint64 版本号超过 BIGINT 安全上限（math.MaxInt64）。
+	ErrVersionOverflow = errors.New("event: version exceeds BIGINT max (int64)")
 
 	// ErrInvalidBaseVersion 表示增量事件 base_version 非法或与 aggregate_version 不一致。
 	ErrInvalidBaseVersion = errors.New("event: invalid base_version")

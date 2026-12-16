@@ -9,12 +9,9 @@ import (
 	"github.com/fireflycore/go-event-driven/quarantine"
 )
 
-// ReplayQuarantined 作为 quarantine.Worker 的重驱执行器：
-// 严格沿用原 consumer_scope、原 event_id 与同一校验/事务 Inbox 处理管线，绝不更换 event_id 绕过去重。
-func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+// ReplayQuarantined 使用原事件标识重新执行事务型订阅。
+// 只有解码失败或未匹配订阅的接收记录，才允许按审计命令切换到指定订阅。
+func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) (err error) {
 	if err := inbox.RequireNoTransaction(ctx, r.txMgr); err != nil {
 		return err
 	}
@@ -44,19 +41,27 @@ func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) e
 			return fmt.Errorf("%w: scope mapping requires an audited intake redrive", ErrInvalidBinding)
 		}
 	}
-	if route.binding.Subscription.ConsumerScope != targetScope {
+	if route.processor.ConsumerScope() != targetScope {
 		return fmt.Errorf("%w: replay consumer_scope %q != route scope %q",
-			ErrInvalidBinding, targetScope, route.binding.Subscription.ConsumerScope)
+			ErrInvalidBinding, targetScope, route.processor.ConsumerScope())
 	}
 	if err := event.ValidateEnvelopeBinding(env, route.desc, rec.Subject); err != nil {
 		return err
 	}
-	if parts.Env != route.binding.AllowedEnv {
-		return fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.binding.AllowedEnv)
+	if parts.Env != route.allowedEnv {
+		return fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.allowedEnv)
 	}
 
+	var res inbox.ProcessResult
+	if r.hooks.StartProcessing != nil {
+		var finish func(inbox.ProcessResult, error)
+		ctx, finish = r.hooks.StartProcessing(ctx, targetScope, env)
+		if finish != nil {
+			defer func() { finish(res, err) }()
+		}
+	}
 	procCtx, procCancel := context.WithTimeout(ctx, r.cfg.ProcessTimeout)
 	defer procCancel()
-	_, err = route.processor.ProcessRedriveWithResult(procCtx, env, route.handler)
+	res, err = route.processor.ProcessRedriveWithResult(procCtx, env, route.handler)
 	return err
 }

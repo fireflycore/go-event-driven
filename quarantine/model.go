@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	// TableName 为 持久化失败预算与隔离表名。
+	// TableName 是记录消费失败次数和隔离状态的表名。
 	TableName = "sys_event_quarantine"
 
-	// CommandTableName 为受控重驱/处置命令的幂等与不可变审计表名。
+	// CommandTableName 是记录处置命令及其执行结果的审计表名。
 	CommandTableName = "sys_event_quarantine_command"
 )
 
@@ -47,7 +47,7 @@ const (
 // Record 映射 sys_event_quarantine 标准基础设施表。
 type Record = entity.Quarantine
 
-// CommandRecord 映射 sys_event_quarantine_command 重驱命令幂等与不可变审计表。
+// CommandRecord 记录处置请求的原始参数及后续写回的执行结果。
 type CommandRecord = entity.QuarantineCommand
 
 // EventRecoveryKey 为具有合法 UUIDv7 event_id 的消息构造标准恢复键：event:<event_id>。

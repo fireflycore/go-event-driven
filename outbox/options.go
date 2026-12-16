@@ -8,7 +8,9 @@ import (
 )
 
 type appendConfig struct {
-	input    event.BuildInput
+	// input 汇总构造事件信封所需的参数。
+	input event.BuildInput
+	// scopeSet 用于拒绝同一次发布中的重复作用域声明。
 	scopeSet bool
 }
 

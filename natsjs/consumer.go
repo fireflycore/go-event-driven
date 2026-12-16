@@ -26,24 +26,34 @@ type consumerStreamClient interface {
 
 // PullConsumer 实现 consumer.Source，严格绑定预建 durable Pull Consumer，绝不自动创建或修改对象。
 type PullConsumer struct {
+	// client 用于查询预建的流及其消费者。
 	client consumerStreamClient
-	cfg    ConsumerConfig
+	// cfg 绑定流、消费者名称和运行环境。
+	cfg ConsumerConfig
 
-	mu             sync.RWMutex
-	boundConsumer  jetstream.Consumer
-	streamCreation int64
-	streamMaxAge   time.Duration
-	unackedTimes   map[uint64]time.Time
-	deliveryPolicy consumer.DeliveryPolicy
+	// mu 保护绑定快照和本实例跟踪的未确认消息。
+	mu sync.RWMutex
+	// binding 在预检成功后整体替换，保证投递约束与消费句柄来自同一次绑定。
+	binding consumerBinding
+	// unackedTimes 按流序号记录本实例尚未确认的消息时间戳。
+	unackedTimes map[uint64]time.Time
+}
+
+type consumerBinding struct {
+	// consumer 是预检通过的持久拉取消费者。
+	consumer jetstream.Consumer
+	// streamCreated 是流的创建时间，防止同名流重建后混淆消息位置。
+	streamCreated int64
+	// maxAge 是流配置的消息最长保留时间。
+	maxAge time.Duration
+	// policy 保存服务端实际生效的确认时限和批量限制。
+	policy consumer.DeliveryPolicy
 }
 
 var _ consumer.Source = (*PullConsumer)(nil)
 
 // NewPullConsumer 创建受控 Pull Consumer 适配器（构造不访问 Broker，不创建对象）。
 func NewPullConsumer(js jetstream.JetStream, cfg ConsumerConfig) (*PullConsumer, error) {
-	if js == nil {
-		return nil, fmt.Errorf("%w: nil jetstream client", ErrInvalidConfig)
-	}
 	return newPullConsumerWithClient(js, cfg)
 }
 
@@ -63,13 +73,6 @@ func newPullConsumerWithClient(client consumerStreamClient, cfg ConsumerConfig) 
 
 // VerifyBinding 仅经 $JS.API.STREAM.INFO 与 $JS.API.CONSUMER.INFO 核验预建对象并缓存绑定句柄。
 func (c *PullConsumer) VerifyBinding(ctx context.Context) (*jetstream.ConsumerInfo, error) {
-	if c == nil || c.client == nil {
-		return nil, fmt.Errorf("%w: nil pull consumer", ErrInvalidConfig)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	stream, err := c.client.Stream(ctx, c.cfg.StreamName)
 	if err != nil {
 		return nil, classifyConsumerError(err)
@@ -114,44 +117,45 @@ func (c *PullConsumer) VerifyBinding(ctx context.Context) (*jetstream.ConsumerIn
 	}
 
 	c.mu.Lock()
-	c.boundConsumer = cons
-	c.deliveryPolicy = consumer.DeliveryPolicy{
-		AckWait:         ackWait,
-		MaxAckPending:   consInfo.Config.MaxAckPending,
-		MaxRequestBatch: consInfo.Config.MaxRequestBatch,
-	}
-	if streamInfo != nil {
-		c.streamCreation = streamInfo.Created.UTC().UnixNano()
-		c.streamMaxAge = streamInfo.Config.MaxAge
+	c.binding = consumerBinding{
+		consumer:      cons,
+		streamCreated: streamInfo.Created.UnixNano(),
+		maxAge:        streamInfo.Config.MaxAge,
+		policy: consumer.DeliveryPolicy{
+			AckWait:         ackWait,
+			MaxAckPending:   consInfo.Config.MaxAckPending,
+			MaxRequestBatch: consInfo.Config.MaxRequestBatch,
+		},
 	}
 	c.mu.Unlock()
 	return consInfo, nil
 }
 
-// DeliveryPolicy 返回预建 Consumer 的实际投递约束。
-func (c *PullConsumer) DeliveryPolicy(ctx context.Context) (consumer.DeliveryPolicy, error) {
+// 独立使用 PullConsumer 时首次访问触发只读预检，拉取与指标采集复用同一份绑定。
+func (c *PullConsumer) loadBinding(ctx context.Context) (consumerBinding, error) {
 	c.mu.RLock()
-	bound := c.boundConsumer != nil
+	binding := c.binding
 	c.mu.RUnlock()
-	if !bound {
-		if _, err := c.VerifyBinding(ctx); err != nil {
-			return consumer.DeliveryPolicy{}, err
-		}
+	if binding.consumer != nil {
+		return binding, nil
+	}
+	if _, err := c.VerifyBinding(ctx); err != nil {
+		return consumerBinding{}, err
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.deliveryPolicy, nil
+	return c.binding, nil
+}
+
+// DeliveryPolicy 返回预建 Consumer 的实际投递约束。
+func (c *PullConsumer) DeliveryPolicy(ctx context.Context) (consumer.DeliveryPolicy, error) {
+	binding, err := c.loadBinding(ctx)
+	return binding.policy, err
 }
 
 // Fetch 经 $JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer> 拉取一批消息。
 // 若尚未调用 VerifyBinding，将先执行只读绑定核验。
 func (c *PullConsumer) Fetch(ctx context.Context, batchSize int, maxWait time.Duration) ([]consumer.Delivery, error) {
-	if c == nil || c.client == nil {
-		return nil, fmt.Errorf("%w: nil pull consumer", ErrInvalidConfig)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if batchSize <= 0 {
 		return nil, fmt.Errorf("%w: batch_size must be > 0", ErrInvalidConfig)
 	}
@@ -159,25 +163,11 @@ func (c *PullConsumer) Fetch(ctx context.Context, batchSize int, maxWait time.Du
 		return nil, fmt.Errorf("%w: max_wait must be > 0", ErrInvalidConfig)
 	}
 
-	c.mu.RLock()
-	cons := c.boundConsumer
-	streamCreated := c.streamCreation
-	c.mu.RUnlock()
-
-	if cons == nil {
-		if _, err := c.VerifyBinding(ctx); err != nil {
-			return nil, err
-		}
-		c.mu.RLock()
-		cons = c.boundConsumer
-		streamCreated = c.streamCreation
-		c.mu.RUnlock()
-	}
-	policy, err := c.DeliveryPolicy(ctx)
+	binding, err := c.loadBinding(ctx)
 	if err != nil {
 		return nil, err
 	}
-	maxWait = min(maxWait, policy.AckWait/3)
+	maxWait = min(maxWait, binding.policy.AckWait/3)
 	if deadline, ok := ctx.Deadline(); ok {
 		maxWait = min(maxWait, time.Until(deadline))
 	}
@@ -188,7 +178,7 @@ func (c *PullConsumer) Fetch(ctx context.Context, batchSize int, maxWait time.Du
 		return nil, context.DeadlineExceeded
 	}
 
-	msgBatch, err := cons.Fetch(batchSize, jetstream.FetchMaxWait(maxWait))
+	msgBatch, err := binding.consumer.Fetch(batchSize, jetstream.FetchMaxWait(maxWait))
 	if err != nil {
 		if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, nil
@@ -201,17 +191,19 @@ func (c *PullConsumer) Fetch(ctx context.Context, batchSize int, maxWait time.Du
 		if msg == nil {
 			continue
 		}
-		var streamSeq uint64
+		var streamSeq, deliveryCount uint64
 		if meta, metaErr := msg.Metadata(); metaErr == nil && meta != nil {
 			streamSeq = meta.Sequence.Stream
+			deliveryCount = meta.NumDelivered
 			c.trackUnacked(streamSeq, meta.Timestamp)
 		}
 		deliveries = append(deliveries, &natsDelivery{
 			msg:           msg,
 			envSlot:       c.cfg.EnvSlot,
 			streamName:    c.cfg.StreamName,
-			streamCreated: streamCreated,
+			streamCreated: binding.streamCreated,
 			streamSeq:     streamSeq,
+			deliveryCount: deliveryCount,
 			onDone:        c.untrackUnacked,
 		})
 	}

@@ -22,9 +22,14 @@ const (
 )
 
 var (
-	ErrInvalidReceipt        = errors.New("receipt: invalid receipt envelope")
+	// ErrInvalidReceipt 表示回执信封缺少必要身份、修订号无效或结果不属于可发送的终态。
+	ErrInvalidReceipt = errors.New("receipt: invalid receipt envelope")
+	// ErrInvalidReceiptSubject 表示控制主题格式错误，或环境、服务与接收方配置不符。
 	ErrInvalidReceiptSubject = errors.New("receipt: invalid receipt control subject")
-	ErrStaleRevision         = errors.New("receipt: incoming result_revision is not newer than stored revision")
+	// ErrStaleRevision 表示收到的结果修订未超过已保存的修订。
+	//
+	// Deprecated: SaveReceived 对重复和旧修订返回 (false, nil)。
+	ErrStaleRevision = errors.New("receipt: incoming result_revision is not newer than stored revision")
 )
 
 // OutboxStatus 表示待发回执的投递状态。

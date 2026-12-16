@@ -12,14 +12,13 @@ type NotifierFunc func()
 
 // Notify 调用底层函数。
 func (f NotifierFunc) Notify() {
-	if f != nil {
-		f()
-	}
+	f()
 }
 
 // WakeupSignal 是容量为 1 的非阻塞、可合并唤醒信号。
 // 多次连续 Notify 会合并为一次待处理信号，通道已满时立即返回，绝不阻塞业务提交。
 type WakeupSignal struct {
+	// ch 容量为 1，合并短时间内连续提交产生的唤醒通知。
 	ch chan struct{}
 }
 
@@ -32,9 +31,6 @@ func NewWakeupSignal() *WakeupSignal {
 
 // Notify 尝试写入唤醒信号；信号已存在时立即返回，不阻塞调用方。
 func (s *WakeupSignal) Notify() {
-	if s == nil {
-		return
-	}
 	select {
 	case s.ch <- struct{}{}:
 	default:
@@ -43,8 +39,5 @@ func (s *WakeupSignal) Notify() {
 
 // C 返回只读唤醒通道，供后续 Relay 与定时轮询 Ticker 在 select 中协同等待。
 func (s *WakeupSignal) C() <-chan struct{} {
-	if s == nil {
-		return nil
-	}
 	return s.ch
 }

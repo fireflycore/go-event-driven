@@ -23,21 +23,23 @@ const (
 	defaultQuarantineJitter    = 0.2
 )
 
-// QuarantineConfig 配置消费端持久化失败预算与隔离接管策略（R11）。
+// QuarantineConfig 配置消费端持久化失败预算与隔离接管策略。
 type QuarantineConfig struct {
 	// DefaultScope 用于解码/路由失败前尚无法确定具体业务路由时的隔离作用域标识。
 	DefaultScope string
 	// MaxBusinessFailures 允许的最大业务失败次数；达到该值后先提交 QUARANTINED，再 Term/ACK。
 	MaxBusinessFailures int32
-	// BaseRetryDelay / MaxRetryDelay / JitterFraction 用于计算带抖动的退避重试间隔。
+	// BaseRetryDelay 是首次业务失败后的基础退避时间。
 	BaseRetryDelay time.Duration
-	MaxRetryDelay  time.Duration
+	// MaxRetryDelay 限制多次失败后的最长退避时间。
+	MaxRetryDelay time.Duration
+	// JitterFraction 控制退避时间的随机浮动比例，零值使用默认比例。
 	JitterFraction float64
 	// IsTransientError 可选自定义暂态故障判定（返回 true 时不累计业务失败预算，仅延迟重投）。
 	IsTransientError func(error) bool
 }
 
-// DefaultQuarantineConfig 返回推荐的 失败预算配置。
+// DefaultQuarantineConfig 返回推荐的失败预算配置。
 func DefaultQuarantineConfig(defaultScope string) QuarantineConfig {
 	return QuarantineConfig{
 		DefaultScope:        defaultScope,
@@ -140,14 +142,13 @@ func (c QuarantineConfig) isTransient(err error) bool {
 		strings.Contains(lower, "too many connections")
 }
 
-// WithQuarantine 启用持久化失败预算与隔离接管（R11）。
+// WithQuarantine 启用持久化失败预算与隔离接管。
 // 仅在隔离记录成功提交至数据库后才执行 Term/ACK；数据库不可用时保留未确认并退避重投。
 func WithQuarantine(store quarantine.IntakeStore, cfg QuarantineConfig) RunnerOption {
 	return func(r *Runner) {
 		if store != nil {
 			r.quarantineStore = store
 			r.quarantineCfg = cfg.withDefaults()
-			r.quarantineSet = true
 		}
 	}
 }

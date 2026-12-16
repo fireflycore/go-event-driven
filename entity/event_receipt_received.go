@@ -39,4 +39,5 @@ type ReceiptReceived struct {
 	UpdatedAt time.Time `gorm:"column:updated_at;type:timestamptz;not null;default:now()"`
 }
 
+// TableName 返回已收回执的表名。
 func (ReceiptReceived) TableName() string { return "sys_event_receipt_received" }

@@ -14,21 +14,26 @@ const (
 	defaultWorkerGracePeriod   = 10 * time.Second
 )
 
-// Replayer 通过原 consumer_scope、原 event_id 与同一消费管线重放已批准的隔离记录。
-// 绝不允许替换 event_id 绕过去重，也不允许绕过原消费语义与状态机约束。
+// Replayer 将获准重驱的原始消息交给原订阅或经审计指定的目标订阅。
 type Replayer func(ctx context.Context, rec Record) error
 
 // WorkerConfig 配置受控隔离恢复 Worker 的批大小、限速、轮询周期与租约参数。
 type WorkerConfig struct {
-	BatchSize     int
-	PollInterval  time.Duration
+	// BatchSize 限制一次领取的重驱记录数。
+	BatchSize int
+	// PollInterval 是轮询待重驱记录的间隔。
+	PollInterval time.Duration
+	// LeaseDuration 是领取后独占记录的时长。
 	LeaseDuration time.Duration
+	// ReplayTimeout 是单条重驱的超时上限，须短于租约。
 	ReplayTimeout time.Duration
-	MinInterval   time.Duration
-	GracePeriod   time.Duration
+	// MinInterval 控制同一批次内两次重驱的最小间隔，零表示不额外等待。
+	MinInterval time.Duration
+	// GracePeriod 是停止或超时后仍允许写回结果的时间。
+	GracePeriod time.Duration
 }
 
-// DefaultWorkerConfig 返回 默认隔离恢复 Worker 配置。
+// DefaultWorkerConfig 返回默认隔离恢复 Worker 配置。
 func DefaultWorkerConfig() WorkerConfig {
 	return WorkerConfig{
 		BatchSize:     defaultWorkerBatchSize,
@@ -88,10 +93,14 @@ func (c WorkerConfig) Validate() error {
 
 // WorkerHooks 提供隔离恢复 Worker 的观测回调。
 type WorkerHooks struct {
-	OnResolved  func(ctx context.Context, rec Record)
-	OnFailed    func(ctx context.Context, rec Record, err error)
+	// OnResolved 在重驱成功且记录已标记为已解决后调用。
+	OnResolved func(ctx context.Context, rec Record)
+	// OnFailed 在重驱失败且记录已重新隔离后调用。
+	OnFailed func(ctx context.Context, rec Record, err error)
+	// OnFenceLost 报告续租或写回时令牌失效的阶段。
 	OnFenceLost func(ctx context.Context, rec Record, phase string)
-	OnError     func(ctx context.Context, stage string, err error)
+	// OnError 报告领取、续租和结果写回时的存储错误。
+	OnError func(ctx context.Context, stage string, err error)
 }
 
 // WorkerOption 配置隔离恢复 Worker 的可选组件。
@@ -114,13 +123,18 @@ func WithWorkerClock(now func() time.Time) WorkerOption {
 }
 
 // Worker 是只续跑已批准 RETRYING 隔离任务的 CAS 恢复器。
-// 它绝不执行 RETRY_PENDING（由 Broker 重投驱动），也绝不循环重放未审批的 QUARANTINED 记录。
+// RETRY_PENDING 等待消息系统重投，QUARANTINED 等待人工处置。
 type Worker struct {
-	store    RecoveryStore
+	// store 提供重驱任务的领取、续租与结果写回。
+	store RecoveryStore
+	// replayer 用原始消息执行获准的重驱命令。
 	replayer Replayer
-	cfg      WorkerConfig
-	hooks    WorkerHooks
-	now      func() time.Time
+	// cfg 保存生效的重驱时限和轮询参数。
+	cfg WorkerConfig
+	// hooks 接收重驱结果和运行错误。
+	hooks WorkerHooks
+	// now 用于判断剩余租期和记录完成时间。
+	now func() time.Time
 }
 
 // NewWorker 创建受控隔离恢复 Worker。构造不访问数据库，也不执行 AutoMigrate。
@@ -139,9 +153,7 @@ func NewWorker(store RecoveryStore, replayer Replayer, cfg WorkerConfig, opts ..
 		store:    store,
 		replayer: replayer,
 		cfg:      cfg,
-		now: func() time.Time {
-			return time.Now().UTC()
-		},
+		now:      time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -153,9 +165,6 @@ func NewWorker(store RecoveryStore, replayer Replayer, cfg WorkerConfig, opts ..
 
 // Run 启动周期扫描并续跑已批准的 RETRYING 任务，直到 ctx 取消。
 func (w *Worker) Run(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	ticker := time.NewTicker(w.cfg.PollInterval)
 	defer ticker.Stop()
 
@@ -177,9 +186,6 @@ func (w *Worker) Run(ctx context.Context) error {
 
 // ProcessOnce 同步领取一批已批准的 RETRYING 任务并逐条重放（支持可选限速与 CAS Fencing）。
 func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}

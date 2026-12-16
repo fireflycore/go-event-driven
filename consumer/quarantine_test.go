@@ -80,6 +80,30 @@ func (s *stubQuarantineIntake) ResolveRetryPendingInTx(context.Context, *gorm.DB
 	return true, nil
 }
 
+func TestRunnerResolvesOnlyPendingRetriesOnRejection(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		reg, prepared := regressionFixture(t)
+		intake := &stubQuarantineIntake{}
+		want := 0
+		if pending {
+			intake.checkResult = quarantine.TakeoverCheck{Found: true, Status: quarantine.StatusRetryPending}
+			want = 1
+		}
+		bindings := regressionBinding(func(context.Context, *event.Envelope) error {
+			return event.NewRejection("VERSION_CONFLICT", "conflict", "")
+		})
+		runner, err := consumer.NewRunner(&stubSource{}, reg, newStubTxManager(t), consumer.DefaultConfig(), bindings,
+			consumer.WithQuarantine(intake, consumer.DefaultQuarantineConfig("intake")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &stubDelivery{subject: prepared.Subject, data: prepared.EnvelopeBytes}
+		if err := runner.ProcessDelivery(t.Context(), d); err != nil || !d.acked || intake.resolveCalls != want {
+			t.Fatalf("pending=%t err=%v acked=%v resolved=%d", pending, err, d.acked, intake.resolveCalls)
+		}
+	}
+}
+
 func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{

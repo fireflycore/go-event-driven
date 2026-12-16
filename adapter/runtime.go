@@ -11,31 +11,51 @@ import (
 )
 
 // Runtime 统一托管事件相关后台 Worker，适配 go-layout / sidecar-agent 的 Serve 与 Shutdown 生命周期。
-// 遵循“先门控预检 -> 启动后台协程 -> 退出先停领取并等在途提交/ACK 完成 -> 再按逆序关闭连接”的顺序不变量。
+// 启动前先完成预检，停止时等待在途任务提交和确认，再逆序释放资源。
 type Runtime struct {
+	// cfg 保存已校验的预检超时、停止时限和日志配置。
 	cfg RuntimeConfig
 
-	prechecks     []namedPrecheck
+	// prechecks 按注册顺序在启动后台任务前执行。
+	prechecks []namedPrecheck
+	// precheckNames 在装配时检查预检名称是否重复。
 	precheckNames map[string]struct{}
-	workers       []namedWorker
-	workerNames   map[string]struct{}
-	cleanups      []namedCleanup
-	cleanupNames  map[string]struct{}
+	// workers 保存运行时负责启动和停止的后台任务。
+	workers []namedWorker
+	// workerNames 在装配时检查后台任务名称是否重复。
+	workerNames map[string]struct{}
+	// cleanups 在停止时按注册的逆序释放资源。
+	cleanups []namedCleanup
+	// cleanupNames 在装配时检查清理项名称是否重复。
+	cleanupNames map[string]struct{}
 
-	mu           sync.RWMutex
-	state        RuntimeState
-	startedAt    *time.Time
+	// mu 保护运行状态、取消函数与停止结果。
+	mu sync.RWMutex
+	// state 表示运行时当前的生命周期阶段。
+	state RuntimeState
+	// startedAt 在全部预检通过后记录启动时间。
+	startedAt *time.Time
+	// workerStates 按名称保存每个任务最近一次状态。
 	workerStates map[string]WorkerStatus
 
-	runCancel     context.CancelFunc
-	startCancel   context.CancelFunc
-	startDone     chan struct{}
-	stopped       chan struct{}
+	// runCancel 通知所有正在运行的任务停止。
+	runCancel context.CancelFunc
+	// startCancel 允许停止流程中断尚未完成的预检。
+	startCancel context.CancelFunc
+	// startDone 在启动流程结束时关闭，避免停止流程与任务注册并发。
+	startDone chan struct{}
+	// stopped 在资源清理结束后关闭，唤醒等待退出的调用方。
+	stopped chan struct{}
+	// stopRequested 阻止预检结束后重新启动已请求停止的运行时。
 	stopRequested bool
-	fatalErr      error
-	wg            sync.WaitGroup
-	stopOnce      sync.Once
-	stopErr       error
+	// fatalErr 汇总导致运行时停止的后台任务错误。
+	fatalErr error
+	// wg 等待已启动的后台任务退出。
+	wg sync.WaitGroup
+	// stopOnce 保证并发停止请求只执行一次清理。
+	stopOnce sync.Once
+	// stopErr 记录退出超时及各清理项的错误。
+	stopErr error
 }
 
 // NewRuntime 创建事件后台生命周期托管器（构造不访问数据库或 Broker）。
@@ -67,9 +87,6 @@ func NewRuntime(cfg RuntimeConfig, opts ...RuntimeOption) (*Runtime, error) {
 // Start 执行启动前门控预检并拉起全部后台 Worker（非阻塞），适用于 sidecar-agent Serve 钩子。
 // 任一门控失败时绝不拉起任何后台协程。
 func (r *Runtime) Start(parentCtx context.Context) error {
-	if r == nil {
-		return ErrInvalidConfig
-	}
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
@@ -105,7 +122,7 @@ func (r *Runtime) Start(parentCtx context.Context) error {
 	}
 
 	r.mu.Lock()
-	// Stop can cancel startup while a precheck is in flight. Never revive a stopped runtime.
+	// 预检期间可能已收到停止请求，启动任务前需在同一把锁下确认。
 	if r.stopRequested || startCtx.Err() != nil {
 		if !r.stopRequested {
 			r.state = StateFailed
@@ -118,7 +135,7 @@ func (r *Runtime) Start(parentCtx context.Context) error {
 	now := time.Now().UTC()
 	r.startedAt = &now
 	r.state = StateRunning
-	// Reserve all workers before publishing RUNNING; Stop waits for startup to finish before Wait.
+	// 释放锁前登记全部任务，避免停止流程提前结束等待。
 	r.wg.Add(len(r.workers))
 	for _, w := range r.workers {
 		r.workerStates[w.name] = WorkerStatus{
@@ -128,8 +145,7 @@ func (r *Runtime) Start(parentCtx context.Context) error {
 	}
 	r.mu.Unlock()
 
-	for _, item := range r.workers {
-		w := item
+	for _, w := range r.workers {
 		go func() {
 			defer r.wg.Done()
 			err := r.runWorkerSafely(runCtx, w)
@@ -158,7 +174,7 @@ func (r *Runtime) Start(parentCtx context.Context) error {
 			}
 		}()
 	}
-	// Start and Run share the same supervisor; the nonblocking Start API cannot hide fatal exits.
+	// 即使只调用 Start，任务异常退出时也要停止其他任务并清理资源。
 	go func() {
 		select {
 		case <-parentCtx.Done():
@@ -170,10 +186,14 @@ func (r *Runtime) Start(parentCtx context.Context) error {
 	return nil
 }
 
-// Run starts the runtime and waits for supervised shutdown, including fatal worker exits.
+// Run 启动后台任务并等待全部清理完成，返回任务和清理错误。
 func (r *Runtime) Run(ctx context.Context) error {
 	if err := r.Start(ctx); err != nil {
-		return err
+		// 重复调用 Run 不能停止已经由其他调用方启动的任务。
+		if errors.Is(err, ErrAlreadyStarted) {
+			return err
+		}
+		return errors.Join(err, r.Stop(context.Background()))
 	}
 	<-r.stopped
 	r.mu.RLock()
@@ -181,11 +201,8 @@ func (r *Runtime) Run(ctx context.Context) error {
 	return errors.Join(r.fatalErr, r.stopErr)
 }
 
-// Stop cancels startup and acquisition, waits within one shutdown budget, then cleans up in reverse order.
+// Stop 取消启动和消息领取，在同一时限内等待任务退出并逆序清理资源。
 func (r *Runtime) Stop(ctx context.Context) error {
-	if r == nil {
-		return nil
-	}
 	r.stopOnce.Do(func() {
 		if ctx == nil {
 			ctx = context.Background()
@@ -246,13 +263,15 @@ func (r *Runtime) Stop(ctx context.Context) error {
 	return r.stopErr
 }
 
+// Ready 仅读取就绪标记，避免在每次业务请求中复制全部任务状态。
+func (r *Runtime) Ready() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.state == StateRunning
+}
+
 // Status 返回当前托管运行时及所有注册 Worker 的状态快照。
 func (r *Runtime) Status() RuntimeStatus {
-	if r == nil {
-		return RuntimeStatus{
-			State: StateStopped,
-		}
-	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 

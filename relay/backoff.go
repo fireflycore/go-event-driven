@@ -12,8 +12,11 @@ type Backoff interface {
 
 // ExponentialBackoff 实现带限幅与随机抖动的指数退避策略。
 type ExponentialBackoff struct {
-	BaseDelay      time.Duration
-	MaxDelay       time.Duration
+	// BaseDelay 是首次失败的基础等待时间。
+	BaseDelay time.Duration
+	// MaxDelay 限制最长重试间隔。
+	MaxDelay time.Duration
+	// JitterFraction 是等待间隔上下浮动的比例，零表示不加抖动。
 	JitterFraction float64
 }
 

@@ -9,12 +9,15 @@ import (
 
 // ConsumerConfig 描述运行期受控绑定的既有 Pull Consumer 配置。
 type ConsumerConfig struct {
-	StreamName   string
+	// StreamName 是预建的消息流名称。
+	StreamName string
+	// ConsumerName 是该流下预建的持久拉取消费者名称。
 	ConsumerName string
-	EnvSlot      string
+	// EnvSlot 标识运行环境，用于构造可追溯的原始投递位置。
+	EnvSlot string
 }
 
-// DefaultConsumerConfig 返回 推荐的受控 Pull Consumer 绑定配置（显式逐条 ACK + MaxDeliver=-1）。
+// DefaultConsumerConfig 指定预建的流、拉取消费者和运行环境。
 func DefaultConsumerConfig(streamName, consumerName, envSlot string) ConsumerConfig {
 	return ConsumerConfig{
 		StreamName:   streamName,

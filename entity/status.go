@@ -1,6 +1,6 @@
 package entity
 
-// OutboxStatus 为持久化记录使用的状态或策略。
+// OutboxStatus 表示发布方事件从待发到确认或停止重试的投递状态。
 type OutboxStatus string
 
 const (
@@ -10,7 +10,7 @@ const (
 	OutboxStatusDead    OutboxStatus = "DEAD"
 )
 
-// InboxStatus 为持久化记录使用的状态或策略。
+// InboxStatus 表示同一逻辑订阅对原事件的当前执行状态。
 type InboxStatus string
 
 const (
@@ -30,7 +30,7 @@ func (s InboxStatus) IsTerminalResult() bool {
 	return s == InboxStatusSucceeded || s == InboxStatusRejected
 }
 
-// RecoveryPolicy 为持久化记录使用的状态或策略。
+// RecoveryPolicy 规定外部操作结果未知时是否允许重试或需要人工核实。
 type RecoveryPolicy string
 
 const (
@@ -39,7 +39,7 @@ const (
 	RecoveryPolicyAllowDuplicateRetry    RecoveryPolicy = "ALLOW_DUPLICATE_RETRY"
 )
 
-// AttemptStatus 为持久化记录使用的状态或策略。
+// AttemptStatus 记录一次投递的执行结果，同一事件可以有多次尝试。
 type AttemptStatus string
 
 const (
@@ -51,7 +51,7 @@ const (
 	AttemptStatusDuplicate AttemptStatus = "DUPLICATE"
 )
 
-// QuarantineStatus 为持久化记录使用的状态或策略。
+// QuarantineStatus 表示失败消息当前由消息系统重投、由隔离流程接管或已解决。
 type QuarantineStatus string
 
 const (
@@ -61,7 +61,7 @@ const (
 	QuarantineStatusResolved     QuarantineStatus = "RESOLVED"
 )
 
-// CommandAction 为持久化记录使用的状态或策略。
+// CommandAction 区分重新投递隔离消息和人工确认解决。
 type CommandAction string
 
 const (
@@ -69,7 +69,7 @@ const (
 	CommandActionMarkResolved CommandAction = "MARK_RESOLVED"
 )
 
-// CommandExecutionStatus 为持久化记录使用的状态或策略。
+// CommandExecutionStatus 记录单条处置命令的受理和执行结果。
 type CommandExecutionStatus string
 
 const (
@@ -78,7 +78,7 @@ const (
 	CommandExecutionFailed    CommandExecutionStatus = "FAILED"
 )
 
-// ReceiptOutboxStatus 为持久化记录使用的状态或策略。
+// ReceiptOutboxStatus 表示消费方产生的回执向原发布方投递的进度。
 type ReceiptOutboxStatus string
 
 const (

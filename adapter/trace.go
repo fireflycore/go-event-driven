@@ -56,6 +56,7 @@ func SpanLinkFromEnvelope(env *event.Envelope) (trace.Link, bool) {
 }
 
 type traceConfig struct {
+	// tracer 用于创建独立的消费跨度，未指定时使用全局追踪器。
 	tracer trace.Tracer
 }
 
@@ -77,12 +78,7 @@ func WrapTransactionalHandler(
 	handler inbox.TransactionalHandler,
 	opts ...TraceOption,
 ) (inbox.TransactionalHandler, error) {
-	if handler == nil {
-		return nil, ErrNilHandler
-	}
-	wrapped, err := WrapResultHandler(consumerScope, func(txCtx context.Context, env *event.Envelope) (event.HandlerResult, error) {
-		return event.HandlerResult{}, handler(txCtx, env)
-	}, opts...)
+	wrapped, err := WrapResultHandler(consumerScope, handler.WithResult(), opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -92,16 +88,23 @@ func WrapTransactionalHandler(
 	}, nil
 }
 
-// WrapResultHandler 在注册时为结构化结果处理器装配异步 Trace Link。
+func validateConsumerScope(scope string) error {
+	if strings.TrimSpace(scope) == "" || strings.ContainsAny(scope, " \t\r\n") {
+		return fmt.Errorf("%w: %q", ErrInvalidConsumerScope, scope)
+	}
+	return nil
+}
+
+// WrapResultHandler 为单独使用的结构化结果处理器装配异步 Trace Link。
 // 结果分类与事务执行器一致，返回非成功 Outcome 时也记录错误 Span。
 func WrapResultHandler(
 	consumerScope string,
 	handler inbox.ResultHandler,
 	opts ...TraceOption,
 ) (inbox.ResultHandler, error) {
-	scope := strings.TrimSpace(consumerScope)
-	if scope == "" || strings.ContainsAny(scope, " \t\r\n") {
-		return nil, fmt.Errorf("%w: %q", ErrInvalidConsumerScope, consumerScope)
+	consumerScope = strings.TrimSpace(consumerScope)
+	if err := validateConsumerScope(consumerScope); err != nil {
+		return nil, err
 	}
 	if handler == nil {
 		return nil, ErrNilHandler
@@ -114,49 +117,8 @@ func WrapResultHandler(
 	}
 
 	return func(txCtx context.Context, env *event.Envelope) (event.HandlerResult, error) {
-		tracer := cfg.tracer
-		if tracer == nil {
-			tracer = otel.Tracer(TracerName)
-		}
-
-		attrs := []attribute.KeyValue{
-			attribute.String("messaging.system", "nats_jetstream"),
-			attribute.String("messaging.operation.name", "process"),
-			attribute.String("event.consumer_scope", scope),
-		}
-		spanName := "event.consume"
-		var startOpts []trace.SpanStartOption
-		startOpts = append(
-			startOpts,
-			trace.WithSpanKind(trace.SpanKindConsumer),
-			trace.WithNewRoot(),
-		)
-
-		if env != nil {
-			spanName = "event.consume " + env.EventType
-			attrs = append(
-				attrs,
-				attribute.String("messaging.message.id", env.EventId),
-				attribute.String("event.type", env.EventType),
-				attribute.String("event.source_app_id", env.SourceAppId),
-				attribute.String("event.aggregate_type", env.AggregateType),
-				attribute.String("event.aggregate_version", strconv.FormatUint(env.AggregateVersion, 10)),
-			)
-			if env.TenantId != "" {
-				attrs = append(attrs, attribute.String("event.tenant_id", env.TenantId))
-			}
-			if env.InvokeAppId != "" {
-				attrs = append(attrs, attribute.String("event.invoke_app_id", env.InvokeAppId))
-			}
-			if link, ok := SpanLinkFromEnvelope(env); ok {
-				startOpts = append(startOpts, trace.WithLinks(link))
-			}
-		}
-
-		startOpts = append(startOpts, trace.WithAttributes(attrs...))
-		spanCtx, span := tracer.Start(txCtx, spanName, startOpts...)
+		spanCtx, span := startConsumerSpan(txCtx, consumerScope, env, cfg.tracer)
 		defer span.End()
-
 		result, err := handler(spanCtx, env)
 		if err == nil {
 			err = event.HandlerResultError(result)
@@ -167,4 +129,58 @@ func WrapResultHandler(
 		}
 		return result, err
 	}, nil
+}
+
+// 从领取到确认共用同一个消费 Span，事务回滚后仍能关联失败日志。
+func startConsumerTrace(ctx context.Context, scope string, env *event.Envelope) (context.Context, func(inbox.ProcessResult, error)) {
+	ctx, span := startConsumerSpan(ctx, scope, env, nil)
+	ctx = context.WithValue(ctx, consumerLogKey{}, consumerLogFields{
+		eventId: env.EventId, eventType: env.EventType, scope: scope,
+	})
+	return ctx, func(result inbox.ProcessResult, err error) {
+		defer span.End()
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		} else if result.Outcome == event.OutcomeRejected || result.Outcome == event.OutcomeQuarantined {
+			span.SetStatus(codes.Error, string(result.Outcome))
+		}
+	}
+}
+
+func startConsumerSpan(ctx context.Context, scope string, env *event.Envelope, tracer trace.Tracer) (context.Context, trace.Span) {
+	if tracer == nil {
+		tracer = otel.Tracer(TracerName)
+	}
+	attrs := []attribute.KeyValue{
+		attribute.String("messaging.system", "nats_jetstream"),
+		attribute.String("messaging.operation.name", "process"),
+		attribute.String("event.consumer_scope", scope),
+	}
+	spanName := "event.consume"
+	startOpts := []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindConsumer), trace.WithNewRoot()}
+
+	if env != nil {
+		spanName = "event.consume " + env.EventType
+		attrs = append(
+			attrs,
+			attribute.String("messaging.message.id", env.EventId),
+			attribute.String("event.type", env.EventType),
+			attribute.String("event.source_app_id", env.SourceAppId),
+			attribute.String("event.aggregate_type", env.AggregateType),
+			attribute.String("event.aggregate_version", strconv.FormatUint(env.AggregateVersion, 10)),
+		)
+		if env.TenantId != "" {
+			attrs = append(attrs, attribute.String("event.tenant_id", env.TenantId))
+		}
+		if env.InvokeAppId != "" {
+			attrs = append(attrs, attribute.String("event.invoke_app_id", env.InvokeAppId))
+		}
+		if link, ok := SpanLinkFromEnvelope(env); ok {
+			startOpts = append(startOpts, trace.WithLinks(link))
+		}
+	}
+
+	startOpts = append(startOpts, trace.WithAttributes(attrs...))
+	return tracer.Start(ctx, spanName, startOpts...)
 }

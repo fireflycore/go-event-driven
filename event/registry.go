@@ -6,16 +6,22 @@ import (
 )
 
 type routeKey struct {
-	domain       string
-	eventName    string
+	// domain 标识契约所属业务域。
+	domain string
+	// eventName 标识域内事件名。
+	eventName string
+	// majorVersion 区分不兼容的契约主版本。
 	majorVersion uint32
 }
 
 // Registry 维护启动期注册的事件描述映射表，防御重复注册与路由/类型冲突。
 type Registry struct {
-	mu          sync.RWMutex
+	// mu 保护两份索引的一致更新与并发读取。
+	mu sync.RWMutex
+	// byEventType 供发布和订阅按逻辑事件名查找契约。
 	byEventType map[string]EventDescriptor
-	byRoute     map[routeKey]EventDescriptor
+	// byRoute 用于检测同一主题路径绑定不同契约的冲突。
+	byRoute map[routeKey]EventDescriptor
 }
 
 // NewRegistry 创建空的事件描述注册表。

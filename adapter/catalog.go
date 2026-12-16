@@ -64,18 +64,7 @@ func DeclarePublish(descriptor event.EventDescriptor) Declaration {
 // Subscribe 将普通事件绑定到应用逻辑订阅方法；同组复用一个 durable Consumer，
 // subscriptionId（scope）仅表达逻辑职责，不包含实例 Id、部署版本或默认地区副本 Id。
 func Subscribe(group, subscriptionId string, descriptor event.EventDescriptor, handler inbox.TransactionalHandler) Declaration {
-	return func(c *Catalog) error {
-		if handler == nil {
-			return fmt.Errorf("%w: nil handler for subscription %q", ErrInvalidConfig, subscriptionId)
-		}
-		wrapped, err := WrapTransactionalHandler(subscriptionId, handler)
-		if err != nil {
-			return err
-		}
-		return c.addSubscription(group, subscriptionId, descriptor, wrapped, nil, event.SubscriptionCapabilities{
-			MaxDeliver: -1,
-		})
-	}
+	return SubscribeResult(group, subscriptionId, descriptor, handler.WithResult())
 }
 
 // SubscribeResult 将事件绑定到返回结构化 HandlerResult（成功/任务已受理/确定拒绝）的应用回调。
@@ -91,18 +80,17 @@ func SubscribeResult(group, subscriptionId string, descriptor event.EventDescrip
 				capability.MaxDeliver = -1
 			}
 		}
-		wrapped, err := WrapResultHandler(subscriptionId, handler)
-		if err != nil {
+		if err := validateConsumerScope(subscriptionId); err != nil {
 			return err
 		}
-		return c.addSubscription(group, subscriptionId, descriptor, nil, wrapped, capability)
+		return c.addSubscription(group, subscriptionId, descriptor, handler, capability)
 	}
 }
 
 // ObserveResults 注册可选的发布方回执观察回调；通用回执归集由框架自动持久完成，业务无需重复实现存储。
 func ObserveResults(observer receipt.Observer) Declaration {
 	return func(c *Catalog) error {
-		if c == nil || c.sealed {
+		if c.sealed {
 			return fmt.Errorf("%w: event catalog is immutable after construction", ErrInvalidConfig)
 		}
 		if observer == nil {
@@ -119,7 +107,6 @@ func ObserveResults(observer receipt.Observer) Declaration {
 func (c *Catalog) addSubscription(
 	group, subscriptionId string,
 	descriptor event.EventDescriptor,
-	handler inbox.TransactionalHandler,
 	resultHandler inbox.ResultHandler,
 	caps event.SubscriptionCapabilities,
 ) error {
@@ -144,14 +131,13 @@ func (c *Catalog) addSubscription(
 			HandlerMode:   event.HandlerModeTransactional,
 			Capabilities:  caps,
 		},
-		Handler:       handler,
 		ResultHandler: resultHandler,
 	})
 	return nil
 }
 
 func (c *Catalog) register(descriptor event.EventDescriptor) error {
-	if c == nil || c.sealed {
+	if c.sealed {
 		return fmt.Errorf("%w: event catalog is immutable after construction", ErrInvalidConfig)
 	}
 	if old, err := c.registry.LookupByEventType(descriptor.EventType); err == nil {

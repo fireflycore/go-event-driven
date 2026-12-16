@@ -62,4 +62,5 @@ type Inbox struct {
 	ExternalResultRef string `gorm:"column:external_result_ref;type:text;not null;default:''"`
 }
 
+// TableName 返回消费执行记录的表名。
 func (Inbox) TableName() string { return "sys_inbox" }

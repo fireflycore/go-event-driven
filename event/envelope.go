@@ -1,13 +1,12 @@
 package event
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
-
-	"bytes"
-	"encoding/json"
 )
 
 // SpecVersionV1 为本库 JSON Envelope 的协议版本。
@@ -316,38 +315,36 @@ func (b *Builder) Build(eventType string, payload []byte, input BuildInput) (*Pr
 	}, nil
 }
 
+// ContentDigest 返回构建时冻结的信封摘要。外部传入的快照须先通过 Validate。
+func (p *PreparedEvent) ContentDigest() string {
+	return hex.EncodeToString(p.builtDigest[:])
+}
+
 // Validate 核验公开字段、Envelope 及已编码快照一致，供 Outbox 写入前调用。
 func (p *PreparedEvent) Validate() error {
 	if p == nil || p.Envelope == nil {
 		return fmt.Errorf("%w: missing prepared envelope", ErrInvalidPayload)
 	}
-	decoded, err := UnmarshalEnvelope(p.EnvelopeBytes)
-	if err != nil {
-		return err
-	}
+	env := p.Envelope
 	if _, err := ToSignedVersion(p.AggregateVersion); err != nil {
 		return err
 	}
 	if p.Subject != p.builtSubject || sha256.Sum256(p.EnvelopeBytes) != p.builtDigest {
 		return fmt.Errorf("%w: prepared routing or encoded snapshot changed after build", ErrEnvelopeMismatch)
 	}
-	if p.EventId != decoded.EventId || p.EventType != decoded.EventType ||
-		p.AggregateType != decoded.AggregateType || p.AggregateId != decoded.AggregateId ||
-		p.AggregateVersion != decoded.AggregateVersion {
-		return fmt.Errorf("%w: prepared metadata differs from envelope bytes", ErrEnvelopeMismatch)
+	if p.EventId != env.EventId || p.EventType != env.EventType ||
+		p.AggregateType != env.AggregateType || p.AggregateId != env.AggregateId ||
+		p.AggregateVersion != env.AggregateVersion {
+		return fmt.Errorf("%w: prepared metadata differs from envelope", ErrEnvelopeMismatch)
 	}
-	snapshot, err := json.Marshal(decoded)
-	if err != nil {
-		return fmt.Errorf("%w: encode envelope snapshot: %v", ErrInvalidPayload, err)
-	}
-	current, err := MarshalEnvelope(p.Envelope)
+	current, err := MarshalEnvelope(env)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(snapshot, current) {
+	if !bytes.Equal(p.EnvelopeBytes, current) {
 		return fmt.Errorf("%w: prepared envelope differs from envelope bytes", ErrEnvelopeMismatch)
 	}
-	return validateEnvelopeSubject(decoded, p.Subject)
+	return validateEnvelopeSubject(env, p.Subject)
 }
 
 func validateAttribution(attr Attribution) error {

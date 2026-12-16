@@ -1,8 +1,6 @@
 package entity
 
-import (
-	"time"
-)
+import "time"
 
 // ExecutionAttempt 声明 sys_event_execution_attempt 的表结构、索引和约束。
 type ExecutionAttempt struct {
@@ -32,4 +30,5 @@ type ExecutionAttempt struct {
 	DurationMs int64 `gorm:"column:duration_ms;type:bigint;not null;default:0;check:sys_event_execution_attempt_duration_ms_check,duration_ms >= 0"`
 }
 
+// TableName 返回单次执行尝试的表名。
 func (ExecutionAttempt) TableName() string { return "sys_event_execution_attempt" }

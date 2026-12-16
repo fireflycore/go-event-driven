@@ -3,7 +3,6 @@ package consumer
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 )
 
@@ -35,11 +34,14 @@ func (r *Runner) deliveryTiming(ctx context.Context) (time.Duration, time.Durati
 }
 
 type heartbeatDelivery struct {
+	// Delivery 是当前跟踪的原始投递。
 	Delivery
-	ctx      context.Context
-	cancel   context.CancelFunc
-	done     chan struct{}
-	stopOnce sync.Once
+	// ctx 在父请求取消或心跳失败时结束，供业务处理感知。
+	ctx context.Context
+	// cancel 在消息确认前停止心跳。
+	cancel context.CancelFunc
+	// done 在心跳协程退出时关闭，避免确认后继续发送进度。
+	done chan struct{}
 }
 
 func (r *Runner) trackDelivery(ctx context.Context, d Delivery, interval time.Duration) *heartbeatDelivery {
@@ -71,20 +73,23 @@ func (r *Runner) trackDelivery(ctx context.Context, d Delivery, interval time.Du
 }
 
 func (d *heartbeatDelivery) stop() {
-	d.stopOnce.Do(d.cancel)
+	d.cancel()
 	<-d.done
 }
 
+// Ack 等待心跳退出后确认投递。
 func (d *heartbeatDelivery) Ack(ctx context.Context) error {
 	d.stop()
 	return d.Delivery.Ack(ctx)
 }
 
+// NakWithDelay 停止心跳并请求延迟重投。
 func (d *heartbeatDelivery) NakWithDelay(ctx context.Context, delay time.Duration) error {
 	d.stop()
 	return d.Delivery.NakWithDelay(ctx, delay)
 }
 
+// Term 停止心跳并终止后续投递。
 func (d *heartbeatDelivery) Term(ctx context.Context) error {
 	d.stop()
 	return d.Delivery.Term(ctx)

@@ -3,8 +3,6 @@ package natsjs
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/fireflycore/go-event-driven/event"
@@ -60,55 +58,6 @@ func (f *fakeStreamClient) Publish(
 		return nil, f.pubErr
 	}
 	return f.pubAck, nil
-}
-
-func TestConfigAndCredentialsValidation(t *testing.T) {
-	dir := t.TempDir()
-	credsPath := filepath.Join(dir, "publisher.json")
-	if err := os.WriteFile(credsPath, []byte(`{"user":"firefly_it_publisher","password":"secret","inbox_prefix":"_INBOX.firefly_it_publisher"}`), 0o600); err != nil {
-		t.Fatalf("write creds: %v", err)
-	}
-	creds, err := LoadCredentialsFile(credsPath)
-	if err != nil {
-		t.Fatalf("LoadCredentialsFile failed: %v", err)
-	}
-	if creds.User != "firefly_it_publisher" || creds.InboxPrefix != "_INBOX.firefly_it_publisher" {
-		t.Fatalf("unexpected creds: %+v", creds)
-	}
-
-	// 拒绝通用 _INBOX 与明文 nats:// 协议。
-	badInbox := Credentials{
-		User:        "u",
-		Password:    "p",
-		InboxPrefix: "_INBOX",
-	}
-	if err := badInbox.Validate(); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("expected ErrInvalidConfig for generic _INBOX, got %v", err)
-	}
-
-	plainURLCfg := ClientConfig{
-		URL:         "nats://192.168.1.100:18511",
-		Credentials: creds,
-		TLS: TLSConfig{
-			CACertPath:     "/ca.pem",
-			ClientCertPath: "/client.pem",
-			ClientKeyPath:  "/client-key.pem",
-		},
-	}
-	if err := plainURLCfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("expected ErrInvalidConfig for non-tls URL, got %v", err)
-	}
-
-	missingTLSCfg := ClientConfig{
-		URL:         "tls://192.168.1.100:18511",
-		Credentials: creds,
-		TLS: TLSConfig{
-			CACertPath: "/ca.pem",
-		},
-	}
-	if err := missingTLSCfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("expected ErrInvalidConfig for incomplete mTLS, got %v", err)
-	}
 }
 
 func TestPublisherVerifyBindingAndErrorClassification(t *testing.T) {

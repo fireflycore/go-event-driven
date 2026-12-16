@@ -72,12 +72,11 @@ func receiptApplication(t *testing.T, query receiptQuery) *Application {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := receipt.NewPGReceiverStore(db)
+	store, err := receipt.NewReceiverStore(orm)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &Application{
-		sqlDB:        db,
 		txManager:    mgr,
 		receiptStore: store,
 	}
@@ -107,9 +106,9 @@ func TestWaitReceiptReadsOnlyTarget(t *testing.T) {
 			calls := 0
 			app := receiptApplication(t, func(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 				calls++
-				if !strings.Contains(query, "FROM sys_event_receipt_received") ||
+				if !strings.Contains(query, "sys_event_receipt_received") ||
 					!strings.Contains(query, "WHERE event_id = $1 AND consumer_scope = $2") ||
-					len(args) != 2 || args[0].Value != waitEventId || args[1].Value != waitScope {
+					len(args) != 3 || args[0].Value != waitEventId || args[1].Value != waitScope || args[2].Value != int64(1) {
 					return nil, fmt.Errorf("unexpected lookup %s %v", query, args)
 				}
 				return &receiptRows{values: []driver.Value{
@@ -262,8 +261,6 @@ func TestWaitReceiptRejectsInvalidContextOrKey(t *testing.T) {
 			t.Fatalf("got %v, want %v", err, want)
 		}
 	}
-	check(nil, ctx, waitEventId, waitScope, ErrInvalidConfig)
-	check(&Application{}, ctx, waitEventId, waitScope, ErrInvalidConfig)
 	check(app, nil, waitEventId, waitScope, ErrInvalidConfig)
 	check(app, context.Background(), waitEventId, waitScope, ErrInvalidConfig)
 	check(app, ctx, "bad", waitScope, event.ErrInvalidEventId)

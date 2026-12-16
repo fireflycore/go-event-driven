@@ -94,6 +94,13 @@ func TestPullConsumerVerifyBindingPolicies(t *testing.T) {
 		t.Fatalf("unexpected consumer info: %+v", info)
 	}
 
+	// 预检后读取投递配置不应再次请求消息服务。
+	client.err = errors.New("unexpected stream lookup")
+	if policy, err := pc.DeliveryPolicy(t.Context()); err != nil || policy.AckWait != 30*time.Second {
+		t.Fatalf("cached policy: %+v err=%v", policy, err)
+	}
+	client.err = nil
+
 	// 非显式 ACK 策略拒绝。
 	client.stream.consumerInfo = &jetstream.ConsumerInfo{
 		Name: "FF_IT_M1_SNAPSHOT",

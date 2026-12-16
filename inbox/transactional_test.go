@@ -56,22 +56,23 @@ func (c *stubConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error)
 func (c *stubConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	c.state.mu.Lock()
 	c.state.queries = append(c.state.queries, query)
-	if strings.Contains(query, "INSERT INTO sys_inbox") && len(args) >= 3 {
-		c.state.scope, _ = args[0].Value.(string)
-		c.state.eventId, _ = args[1].Value.(string)
-		c.state.eventType, _ = args[2].Value.(string)
-		c.state.token = 0
-	}
 	if strings.Contains(query, `SET "claim_token"`) {
 		c.state.token = 1
 	}
 	c.state.mu.Unlock()
 	return driver.RowsAffected(1), nil
 }
-func (c *stubConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+func (c *stubConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.state.mu.Lock()
 	c.state.queries = append(c.state.queries, query)
-	c.state.mu.Unlock()
+	defer c.state.mu.Unlock()
+	if strings.Contains(query, `INSERT INTO "sys_inbox"`) && len(args) >= 3 {
+		c.state.scope, _ = args[0].Value.(string)
+		c.state.eventId, _ = args[1].Value.(string)
+		c.state.eventType, _ = args[2].Value.(string)
+		c.state.token = 0
+		return &emptyRows{}, nil
+	}
 	if strings.Contains(query, "FROM sys_event_execution_attempt") {
 		return &testRows{
 			columns: []string{"seq"},
@@ -79,8 +80,6 @@ func (c *stubConn) QueryContext(_ context.Context, query string, _ []driver.Name
 		}, nil
 	}
 	if strings.Contains(query, "sys_inbox") {
-		c.state.mu.Lock()
-		defer c.state.mu.Unlock()
 		return &testRows{
 			columns: []string{"consumer_scope", "event_id", "event_type", "handler_mode", "status", "claim_token", "result_revision"},
 			values: []driver.Value{
@@ -320,5 +319,11 @@ func TestReconcileSharesInboxTransaction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInboxStoreRequiresDatabase(t *testing.T) {
+	if _, err := inbox.NewStore(nil); !errors.Is(err, inbox.ErrNilSQLDB) {
+		t.Fatalf("nil db: %v", err)
 	}
 }

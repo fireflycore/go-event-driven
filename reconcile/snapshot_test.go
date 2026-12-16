@@ -180,13 +180,13 @@ func TestSyncRejectsInvalidOrConflictingSnapshots(t *testing.T) {
 		},
 		{
 			name: "incoming version overflow",
-			want: snapshot(event.MaxSafePGVersion+1, "a"),
+			want: snapshot(event.MaxSignedVersion+1, "a"),
 			err:  event.ErrVersionOverflow,
 		},
 		{
 			name:    "local version overflow",
 			want:    want,
-			applied: snapshot(event.MaxSafePGVersion+1, "a"),
+			applied: snapshot(event.MaxSignedVersion+1, "a"),
 			err:     event.ErrVersionOverflow,
 		},
 		{

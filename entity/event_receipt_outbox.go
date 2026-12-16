@@ -49,4 +49,5 @@ type ReceiptOutbox struct {
 	SentAt *time.Time `gorm:"column:sent_at;type:timestamptz;check:chk_sys_event_receipt_outbox_sent,status <> 'SENT' OR sent_at IS NOT NULL"`
 }
 
+// TableName 返回待发回执的表名。
 func (ReceiptOutbox) TableName() string { return "sys_event_receipt_outbox" }

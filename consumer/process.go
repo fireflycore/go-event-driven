@@ -5,17 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
+	"gorm.io/gorm"
 )
 
 // ProcessDelivery 处理单条消息并执行显式 ACK / NakWithDelay / 持久化隔离后 Term，包含 panic 隔离保护。
-func (r *Runner) ProcessDelivery(ctx context.Context, d Delivery) (retErr error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func (r *Runner) ProcessDelivery(ctx context.Context, d Delivery) error {
 	if d == nil {
 		return nil
 	}
@@ -32,14 +31,14 @@ func (r *Runner) ProcessDelivery(ctx context.Context, d Delivery) (retErr error)
 }
 
 func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error) {
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	var activeScope string
-	var activeEventId string
-	var activeHeaders map[string]string
-	var activeEnv *event.Envelope
+	var res inbox.ProcessResult
+	var finish func(inbox.ProcessResult, error)
+	var env *event.Envelope
+	processor := r.intake
 
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -47,58 +46,58 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 				r.hooks.OnPanic(ctx, d, recovered, debug.Stack())
 			}
 			retErr = fmt.Errorf("consumer: handler panicked: %v", recovered)
-			scope := activeScope
-			if scope == "" && r.quarantineSet {
-				scope = r.quarantineCfg.DefaultScope
-			}
-			r.handleBusinessFailure(ctx, d, scope, activeEnv, activeEventId, activeHeaders, "HANDLER_PANIC", retErr)
+			r.handleBusinessFailure(ctx, d, processor, env, "HANDLER_PANIC", retErr)
+		}
+		if finish != nil {
+			finish(res, retErr)
 		}
 	}()
 
 	parts, err := event.ParseSubject(d.Subject())
 	if err != nil {
 		r.reportFailure(ctx, d, "parse_subject", err)
-		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), nil, "", nil, "INVALID_SUBJECT", err)
+		r.handlePoisonMessage(ctx, d, processor, nil, "INVALID_SUBJECT", err)
 		return err
 	}
 
-	env, err := event.UnmarshalEnvelope(d.Data())
+	env, err = event.UnmarshalEnvelope(d.Data())
 	if err != nil {
 		r.reportFailure(ctx, d, "unmarshal_envelope", err)
-		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), nil, "", nil, "DECODE_ERROR", err)
+		r.handlePoisonMessage(ctx, d, processor, nil, "DECODE_ERROR", err)
 		return err
 	}
-	activeEnv = env
-	activeEventId = env.EventId
-	activeHeaders = env.Extensions
 
 	route, ok := r.routes[env.EventType]
 	if !ok {
 		err = fmt.Errorf("%w: %q", ErrUnboundEvent, env.EventType)
 		r.reportFailure(ctx, d, "lookup_route", err)
-		r.handlePoisonMessage(ctx, d, r.defaultQuarantineScope(), env, env.EventId, env.Extensions, "UNBOUND_EVENT", err)
+		r.handlePoisonMessage(ctx, d, processor, env, "UNBOUND_EVENT", err)
 		return err
 	}
-	activeScope = route.binding.Subscription.ConsumerScope
+	processor = route.processor
+	activeScope := processor.ConsumerScope()
 
 	if err := event.ValidateEnvelopeBinding(env, route.desc, d.Subject()); err != nil {
 		r.reportFailure(ctx, d, "validate_binding", err)
-		r.handlePoisonMessage(ctx, d, activeScope, env, env.EventId, env.Extensions, "BINDING_MISMATCH", err)
+		r.handlePoisonMessage(ctx, d, processor, env, "BINDING_MISMATCH", err)
 		return err
 	}
 
 	// 仅核验路由环境一致性，不实施事件级来源白名单或租户消息 ACL。
-	if parts.Env != route.binding.AllowedEnv {
-		err = fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.binding.AllowedEnv)
+	if parts.Env != route.allowedEnv {
+		err = fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.allowedEnv)
 		r.reportFailure(ctx, d, "verify_env", err)
-		r.handlePoisonMessage(ctx, d, activeScope, env, env.EventId, env.Extensions, "ENV_MISMATCH", err)
+		r.handlePoisonMessage(ctx, d, processor, env, "ENV_MISMATCH", err)
 		return err
 	}
 
-	var recoveryKey string
-	if r.quarantineSet {
-		var keyErr error
-		recoveryKey, _, keyErr = quarantine.ResolveRecoveryKey(env.EventId, d.OriginRef())
+	if r.hooks.StartProcessing != nil {
+		ctx, finish = r.hooks.StartProcessing(ctx, activeScope, env)
+	}
+
+	var retryKey string
+	if r.quarantineStore != nil {
+		recoveryKey, keyErr := quarantine.EventRecoveryKey(env.EventId)
 		if keyErr != nil {
 			r.reportFailure(ctx, d, "resolve_recovery_key", keyErr)
 			r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
@@ -109,12 +108,16 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 			// 新 Handler 上线后，仍尊重旧接收职责下尚未获准重放的隔离记录。
 			scopes = append(scopes, r.quarantineCfg.DefaultScope)
 		}
+		digest := quarantine.PayloadDigest(d.Data())
 		for _, scope := range scopes {
-			check, checkErr := r.quarantineStore.CheckTakeover(ctx, scope, recoveryKey, quarantine.PayloadDigest(d.Data()))
+			check, checkErr := r.quarantineStore.CheckTakeover(ctx, scope, recoveryKey, digest)
 			if checkErr != nil {
 				r.reportFailure(ctx, d, "check_takeover", checkErr)
 				r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
 				return checkErr
+			}
+			if scope == activeScope && check.Status == quarantine.StatusRetryPending {
+				retryKey = recoveryKey
 			}
 			if check.AlreadyTaken {
 				r.termWithGrace(ctx, d)
@@ -123,38 +126,24 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 		}
 	}
 
-	handler := route.handler
-	if r.quarantineSet {
-		baseHandler := handler
-		scopeCopy := activeScope
-		keyCopy := recoveryKey
-		handler = func(txCtx context.Context, e *event.Envelope) (event.HandlerResult, error) {
-			res, err := baseHandler(txCtx, e)
-			if err != nil {
-				return res, err
-			}
-			// 业务正常重试成功时，在同事务中将 RETRY_PENDING 失败预算记录 CAS 置 RESOLVED。
-			txDB, err := r.txMgr.TxDB(txCtx)
-			if err != nil {
-				return event.HandlerResult{}, err
-			}
-			if _, err := r.quarantineStore.ResolveRetryPendingInTx(txCtx, txDB, scopeCopy, keyCopy, r.now().UTC()); err != nil {
-				return event.HandlerResult{}, err
-			}
-			return res, nil
-		}
-	}
-
 	procCtx, procCancel := context.WithTimeout(ctx, r.cfg.ProcessTimeout)
-	res, err := route.processor.ProcessWithResult(procCtx, env, handler)
-	procCancel()
+	defer procCancel()
+	if retryKey == "" {
+		res, err = processor.ProcessWithResult(procCtx, env, route.handler)
+	} else {
+		res, err = processor.ProcessRetryWithResult(procCtx, env, route.handler,
+			func(txCtx context.Context, db *gorm.DB, at time.Time) error {
+				_, err := r.quarantineStore.ResolveRetryPendingInTx(txCtx, db, activeScope, retryKey, at)
+				return err
+			})
+	}
 	if err != nil {
 		r.reportFailure(ctx, d, "process_tx", err)
 		if errors.Is(err, inbox.ErrHandlerModeMismatch) {
-			r.handlePoisonMessage(ctx, d, activeScope, env, env.EventId, env.Extensions, "HANDLER_MODE_MISMATCH", err)
+			r.handlePoisonMessage(ctx, d, processor, env, "HANDLER_MODE_MISMATCH", err)
 			return err
 		}
-		r.handleBusinessFailure(ctx, d, activeScope, env, env.EventId, env.Extensions, "BUSINESS_FAILURE", err)
+		r.handleBusinessFailure(ctx, d, processor, env, "BUSINESS_FAILURE", err)
 		return err
 	}
 

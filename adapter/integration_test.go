@@ -15,6 +15,7 @@ import (
 	"github.com/fireflycore/go-event-driven/adapter"
 	"github.com/fireflycore/go-event-driven/consumer"
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
@@ -30,9 +31,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 func openBridgeTestSchema(t *testing.T, cfg eventtest.PostgresConfig) (*gorm.DB, *sql.DB, string) {
@@ -52,14 +51,7 @@ func openBridgeTestSchema(t *testing.T, cfg eventtest.PostgresConfig) (*gorm.DB,
 		}
 	})
 	sqlDB := eventtest.OpenPostgres(t, cfg, schema)
-	gormDB, err := gorm.Open(postgres.New(postgres.Config{
-		Conn: sqlDB,
-	}), &gorm.Config{
-		Logger: gormlogger.Discard,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	gormDB := eventtest.InitializeSchema(t, sqlDB)
 	return gormDB, sqlDB, schema
 }
 
@@ -75,13 +67,12 @@ func (bridgeProjection) TableName() string {
 }
 
 func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
-	pgConfig := eventtest.LoadPostgres(t)
-	cfg := eventtest.LoadNATS(t, "publisher", "consumer")
-	gormDB, sqlDB, _ := openBridgeTestSchema(t, pgConfig)
+	dbConfig := eventtest.LoadPostgres(t)
+	cfg := eventtest.LoadNATS(t)
+	gormDB, sqlDB, _ := openBridgeTestSchema(t, dbConfig)
 	ctx := context.Background()
 
 	// 2. 按实体初始化并建业务投影表。
-	eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_microbridge_user_projection (
 			aggregate_key TEXT        PRIMARY KEY,
@@ -104,15 +95,8 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	srvLog := logger.NewServerLogger(zap.NewNop())
 
 	// 4. 连接真实 NATS JetStream（发布者 + 消费者独立 mTLS/最小 ACL 账号）。
-	pubNC, pubJS, err := natsjs.Connect(cfg.Publisher)
-	if err != nil {
-		t.Fatalf("connect NATS publisher: %v", err)
-	}
-	consNC, consJS, err := natsjs.Connect(cfg.Subscriber)
-	if err != nil {
-		pubNC.Close()
-		t.Fatalf("connect NATS consumer: %v", err)
-	}
+	clients := cfg.Clients(t, "publisher", "consumer")
+	pubJS, consJS := clients["publisher"], clients["consumer"]
 
 	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
 	natsPub, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
@@ -168,17 +152,17 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		t.Fatalf("NewOutboxAdapter: %v", err)
 	}
 
-	pgQueue, err := outbox.NewPGQueue(sqlDB)
+	queue, err := outbox.NewQueue(txMgr)
 	if err != nil {
-		t.Fatalf("outbox.NewPGQueue: %v", err)
+		t.Fatalf("outbox.NewQueue: %v", err)
 	}
-	qStore, err := quarantine.NewPGStore(sqlDB)
+	qStore, err := quarantine.NewStore(txMgr)
 	if err != nil {
-		t.Fatalf("quarantine.NewPGStore: %v", err)
+		t.Fatalf("quarantine.NewStore: %v", err)
 	}
-	inboxCounter, err := adapter.NewPGInboxStatusCounter(sqlDB)
+	inboxCounter, err := inbox.NewStore(gormDB)
 	if err != nil {
-		t.Fatalf("NewPGInboxStatusCounter: %v", err)
+		t.Fatalf("inbox.NewStore: %v", err)
 	}
 
 	metrics, err := adapter.NewMetrics(adapter.MetricsConfig{
@@ -186,7 +170,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		CollectInterval: 200 * time.Millisecond,
 		CollectTimeout:  3 * time.Second,
 		Logger:          srvLog,
-		OutboxCounter:   pgQueue,
+		OutboxCounter:   queue,
 		InboxCounter:    inboxCounter,
 		Quarantine:      qStore,
 		Consumers: map[string]adapter.ConsumerStatsInspector{
@@ -198,7 +182,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	}
 
 	relayWorker, err := relay.NewWorker(
-		pgQueue,
+		queue,
 		natsPub,
 		relay.Config{
 			BatchSize:      16,
@@ -209,7 +193,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 			GracePeriod:    5 * time.Second,
 		},
 		relay.WithWakeup(wakeup.C()),
-		relay.WithHooks(adapter.NewRelayHooks(srvLog, metrics)),
+		relay.WithHooks(metrics.RelayHooks()),
 	)
 	if err != nil {
 		t.Fatalf("relay.NewWorker: %v", err)
@@ -269,7 +253,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WrapTransactionalHandler: %v", err)
 	}
-	consumerHooks := adapter.NewConsumerHooks(srvLog, metrics)
+	consumerHooks := metrics.ConsumerHooks()
 	baseProcessed := consumerHooks.OnProcessed
 	consumerHooks.OnProcessed = func(ctx context.Context, env *event.Envelope, delivery consumer.Delivery) {
 		if baseProcessed != nil {
@@ -323,15 +307,13 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 			ReplayTimeout: 5 * time.Second,
 			GracePeriod:   5 * time.Second,
 		},
-		quarantine.WithWorkerHooks(adapter.NewQuarantineWorkerHooks(srvLog, metrics)),
+		quarantine.WithWorkerHooks(metrics.QuarantineWorkerHooks()),
 	)
 	if err != nil {
 		t.Fatalf("quarantine.NewWorker: %v", err)
 	}
 
-	// 6. 注册至 adapter.Runtime 托管生命周期（含 NATS 绑定预检与 LIFO 清理）。
-	var closedConnOrder []string
-	var closeMu sync.Mutex
+	// 6. 运行时负责绑定预检和注销指标，连接由外部管理。
 	rt, err := adapter.NewRuntime(
 		adapter.RuntimeConfig{
 			GracePeriod:     8 * time.Second,
@@ -344,24 +326,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		adapter.WithWorker("consumer", consRunner),
 		adapter.WithWorker("quarantine", qWorker),
 		adapter.WithWorker("metrics", metrics),
-		adapter.WithCleanup("nats_publisher_conn", func(context.Context) error {
-			closeMu.Lock()
-			closedConnOrder = append(closedConnOrder, "pub")
-			closeMu.Unlock()
-			pubNC.Close()
-			return nil
-		}),
-		adapter.WithCleanup("nats_consumer_conn", func(context.Context) error {
-			closeMu.Lock()
-			closedConnOrder = append(closedConnOrder, "cons")
-			closeMu.Unlock()
-			consNC.Close()
-			return nil
-		}),
 		adapter.WithCleanup("metrics_reg", func(context.Context) error {
-			closeMu.Lock()
-			closedConnOrder = append(closedConnOrder, "metrics")
-			closeMu.Unlock()
 			return metrics.Close()
 		}),
 	)
@@ -548,13 +513,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	if rt.Status().State != adapter.StateStopped {
 		t.Fatalf("expected StateStopped after Stop, got %+v", rt.Status())
 	}
-	if !pubNC.IsClosed() || !consNC.IsClosed() {
-		t.Fatalf("expected NATS connections closed during LIFO cleanup")
-	}
-	closeMu.Lock()
-	orderStr := strings.Join(closedConnOrder, ",")
-	closeMu.Unlock()
-	if orderStr != "metrics,cons,pub" {
-		t.Fatalf("expected LIFO cleanup order metrics,cons,pub, got %s", orderStr)
+	if pubJS.Conn().IsClosed() || consJS.Conn().IsClosed() {
+		t.Fatal("runtime closed shared NATS connections")
 	}
 }

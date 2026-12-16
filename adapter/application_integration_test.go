@@ -13,6 +13,7 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
+	"github.com/fireflycore/go-event-driven/natsx"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-micro/app"
 	"github.com/fireflycore/gormx/tx"
@@ -21,13 +22,11 @@ import (
 
 // 同一个应用、同一个预建 Consumer 接收两种事件，分别调用对应方法。
 func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
-	pg := eventtest.LoadPostgres(t)
-	nats := eventtest.LoadNATS(t, "publisher", "consumer")
-	directory := nats.CertDir
-	db, sqlDB, _ := openBridgeTestSchema(t, pg)
+	dbConfig := eventtest.LoadPostgres(t)
+	nats := eventtest.LoadNATS(t)
+	db, sqlDB, _ := openBridgeTestSchema(t, dbConfig)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `CREATE TABLE application_projection (
 		id text PRIMARY KEY,
 		event_type text NOT NULL,
@@ -78,10 +77,7 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	application, err := adapter.NewApplication(adapter.ApplicationConfig{
-		Enabled: true,
-		URL:     nats.Publisher.URL,
-		CertDir: directory,
+	cfg := adapter.ApplicationConfig{
 		Publisher: &adapter.PublishConfig{
 			Stream: nats.Stream,
 		},
@@ -91,10 +87,10 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 				Consumer: nats.Consumer,
 			},
 		},
-	}, &app.Config{
-		Id:  nats.ProviderAppId,
-		Env: nats.Env,
-	}, manager, catalog, nil)
+	}
+	identity := &app.Config{Id: nats.ProviderAppId, Env: nats.Env}
+	clients := nats.Clients(t, cfg.NATSRoles()...)
+	application, err := adapter.NewApplication(cfg, identity, manager, clients, catalog, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,5 +167,64 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("application did not stop cleanly")
+	}
+	for role, client := range clients {
+		if err := client.Conn().FlushTimeout(time.Second); err != nil {
+			t.Fatalf("shared client %s unavailable after stop: %v", role, err)
+		}
+	}
+}
+
+// 运行时只借用客户端，构造或启动失败都应允许服务继续使用同一连接。
+func TestApplicationBorrowsNATSOnFailure(t *testing.T) {
+	cfg := eventtest.LoadNATS(t)
+	db, _, _ := openBridgeTestSchema(t, eventtest.LoadPostgres(t))
+	manager, err := tx.NewManager(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := adapter.RegisterEvents(adapter.DeclarePublish(event.EventDescriptor{
+		EventType: "example.user.updated.v1", MajorVersion: 1, Domain: "user", EventName: "updated",
+		Semantics: event.SemanticsSnapshot, ScopePolicy: event.ScopePolicyTenantOnly,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := &app.Config{Id: cfg.ProviderAppId, Env: cfg.Env}
+	bindings := adapter.ApplicationConfig{Publisher: &adapter.PublishConfig{Stream: cfg.Stream, Role: "shared"}}
+	owner := cfg.Clients(t, "publisher", "publisher")
+	if len(owner) != 1 {
+		t.Fatalf("unexpected connection count: %d", len(owner))
+	}
+	if _, err := adapter.NewApplication(bindings, identity, manager, owner, catalog, nil); !errors.Is(err, adapter.ErrInvalidConfig) {
+		t.Fatalf("missing injected role: %v", err)
+	}
+	// 服务已有的客户端可以直接以业务角色名注入，无需对应角色的证书文件。
+	js := owner["publisher"]
+	clients := natsx.Clients{"shared": js}
+	if _, err := adapter.NewApplication(bindings, identity, manager, clients, catalog, nil,
+		adapter.WithPrecheck("publisher", func(context.Context) error { return nil })); !errors.Is(err, adapter.ErrDuplicateName) {
+		t.Fatalf("assembly: %v", err)
+	}
+	failed := errors.New("business table unavailable")
+	application, err := adapter.NewApplication(bindings, identity, manager, clients, catalog, nil,
+		adapter.WithPrecheck("tables", func(context.Context) error { return failed }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := application.Run(ctx); !errors.Is(err, failed) {
+		t.Fatalf("precheck: %v", err)
+	}
+	if _, err := js.Stream(ctx, cfg.Stream); err != nil {
+		t.Fatalf("injected client unavailable after precheck failure: %v", err)
+	}
+	if err := js.Conn().FlushTimeout(time.Second); err != nil {
+		t.Fatalf("shared core NATS connection unavailable: %v", err)
+	}
+	owner.Close()
+	if !js.Conn().IsClosed() {
+		t.Fatal("connection owner failed to close NATS")
 	}
 }

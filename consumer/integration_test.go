@@ -22,9 +22,6 @@ import (
 	"github.com/fireflycore/gormx/tx"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 type userSnapshotPayload struct {
@@ -33,14 +30,14 @@ type userSnapshotPayload struct {
 	Status string `json:"status"`
 }
 
-func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
-	pgConfig := eventtest.LoadPostgres(t)
-	cfg := eventtest.LoadNATS(t, "publisher", "consumer")
+func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
+	dbConfig := eventtest.LoadPostgres(t)
+	cfg := eventtest.LoadNATS(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	// 1. PostgreSQL 独占 schema 初始化 + 显式迁移 + 投影表。
-	adminSQL := eventtest.OpenPostgres(t, pgConfig, "")
+	adminSQL := eventtest.OpenPostgres(t, dbConfig, "")
 	schemaName := fmt.Sprintf("it_e2e_m1_%d", time.Now().UnixNano())
 	if _, err := adminSQL.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schemaName)); err != nil {
 		t.Fatalf("create schema %s: %v", schemaName, err)
@@ -53,8 +50,8 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		}
 	})
 
-	sqlDB := eventtest.OpenPostgres(t, pgConfig, schemaName)
-	eventtest.InitializeSchema(t, sqlDB)
+	sqlDB := eventtest.OpenPostgres(t, dbConfig, schemaName)
+	gormDB := eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_user_projections (
 			aggregate_id TEXT   PRIMARY KEY,
@@ -65,42 +62,21 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 		t.Fatalf("create projection table: %v", err)
 	}
 
-	gormDB, err := gorm.Open(postgres.New(postgres.Config{
-		Conn: sqlDB,
-	}), &gorm.Config{
-		Logger: gormlogger.Discard,
-	})
-	if err != nil {
-		t.Fatalf("open gorm: %v", err)
-	}
 	txMgr, err := tx.NewManager(gormDB)
 	if err != nil {
 		t.Fatalf("new tx manager: %v", err)
 	}
 
 	// 2. 分别用发布凭证与消费凭证建立两条隔离的 NATS JetStream 连接并验证绑定。
-	pubNC, pubJS, err := natsjs.Connect(cfg.Publisher)
-	if err != nil {
-		t.Fatalf("connect publisher NATS: %v", err)
-	}
-	t.Cleanup(func() {
-		pubNC.Close()
-	})
-
 	consAsyncErrs := make(chan error, 8)
-	cfg.Subscriber.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	cfg.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		select {
 		case consAsyncErrs <- err:
 		default:
 		}
 	}
-	consNC, consJS, err := natsjs.Connect(cfg.Subscriber)
-	if err != nil {
-		t.Fatalf("connect consumer NATS: %v", err)
-	}
-	t.Cleanup(func() {
-		consNC.Close()
-	})
+	clients := cfg.Clients(t, "publisher", "consumer")
+	pubJS, consJS := clients["publisher"], clients["consumer"]
 
 	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
 	jsPublisher, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
@@ -164,12 +140,12 @@ func TestRemotePGAndNATSOutboxRelaySnapshotConsumerE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	pgQueue, err := outbox.NewPGQueue(sqlDB)
+	queue, err := outbox.NewQueue(txMgr)
 	if err != nil {
-		t.Fatalf("NewPGQueue: %v", err)
+		t.Fatalf("NewQueue: %v", err)
 	}
 	relayWorker, err := relay.NewWorker(
-		pgQueue,
+		queue,
 		jsPublisher,
 		relay.Config{
 			BatchSize:      16,

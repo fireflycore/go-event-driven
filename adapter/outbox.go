@@ -54,6 +54,9 @@ func NewOutboxAdapter(base outbox.Outbox, opts ...OutboxAdapterOption) (*OutboxA
 			opt(a)
 		}
 	}
+	if a.tracer == nil {
+		a.tracer = otel.Tracer(TracerName)
+	}
 	return a, nil
 }
 
@@ -66,22 +69,11 @@ func (a *OutboxAdapter) Append(txCtx context.Context, eventType string, payload 
 
 // AppendWithId 在活跃本地事务内写入 Outbox 并返回稳定 event_id。
 func (a *OutboxAdapter) AppendWithId(txCtx context.Context, eventType string, payload []byte, opts ...outbox.AppendOption) (string, error) {
-	if a == nil || a.base == nil {
-		return "", ErrNilOutbox
-	}
-	if txCtx == nil {
-		txCtx = context.Background()
-	}
 	if err := VerifyServiceAppMatch(txCtx, a.expectedServiceAppId); err != nil {
 		return "", err
 	}
 
-	tracer := a.tracer
-	if tracer == nil {
-		tracer = otel.Tracer(TracerName)
-	}
-
-	spanCtx, span := tracer.Start(
+	spanCtx, span := a.tracer.Start(
 		txCtx,
 		"event.outbox.append "+eventType,
 		trace.WithSpanKind(trace.SpanKindProducer),
@@ -97,21 +89,22 @@ func (a *OutboxAdapter) AppendWithId(txCtx context.Context, eventType string, pa
 	combined = append(combined, AppendOptionFromContext(spanCtx))
 	combined = append(combined, opts...)
 
-	if idAppender, ok := a.base.(interface {
+	var id string
+	var err error
+	if store, ok := a.base.(interface {
 		AppendWithId(context.Context, string, []byte, ...outbox.AppendOption) (string, error)
 	}); ok {
-		id, err := idAppender.AppendWithId(spanCtx, eventType, payload, combined...)
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
-			return "", err
-		}
-		return id, nil
+		id, err = store.AppendWithId(spanCtx, eventType, payload, combined...)
+	} else {
+		err = a.base.Append(spanCtx, eventType, payload, combined...)
 	}
-	if err := a.base.Append(spanCtx, eventType, payload, combined...); err != nil {
+	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return "", err
 	}
-	return "", nil
+	if id != "" {
+		span.SetAttributes(attribute.String("messaging.message.id", id))
+	}
+	return id, nil
 }

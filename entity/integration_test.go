@@ -25,11 +25,11 @@ func TestRemotePostgreSQLEntitiesConstraintsAndIndexes(t *testing.T) {
 
 	// 使用独占测试 schema，绝不触碰 public 或其他共享资源，结束仅清理本轮 schema。
 	adminDB := eventtest.OpenPostgres(t, cfg, "")
-	var pgVersion string
-	if err := adminDB.QueryRowContext(ctx, `SELECT version()`).Scan(&pgVersion); err != nil {
+	var dbVersion string
+	if err := adminDB.QueryRowContext(ctx, `SELECT version()`).Scan(&dbVersion); err != nil {
 		t.Fatalf("query version failed: %v", err)
 	}
-	t.Logf("connected database=%s version=%q", cfg.Database, pgVersion)
+	t.Logf("connected database=%s version=%q", cfg.Database, dbVersion)
 
 	schemaName := fmt.Sprintf("it_event_m1_%d", time.Now().UnixNano())
 	if _, err := adminDB.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schemaName)); err != nil {

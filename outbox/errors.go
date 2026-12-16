@@ -18,7 +18,7 @@ var (
 	// ErrInvalidOption 表示传入了非法选项参数（例如空的扩展键或无效配置）。
 	ErrInvalidOption = errors.New("outbox: invalid append option")
 
-	// ErrEventContentConflict 表示同一 event_id 已本地受理，但本次写入的事件内容摘要不一致。
+	// ErrEventContentConflict 表示已有相同 event_id 的记录，但事件摘要或投递主题不一致。
 	ErrEventContentConflict = errors.New("outbox: event_id already exists with different content")
 
 	// ErrNotFound 表示按 event_id 未查询到发布记录。

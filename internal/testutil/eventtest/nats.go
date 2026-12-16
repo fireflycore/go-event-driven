@@ -3,18 +3,16 @@
 package eventtest
 
 import (
-	"net/url"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/fireflycore/go-event-driven/internal/testutil/testconfig"
-	"github.com/fireflycore/go-event-driven/natsjs"
+	"github.com/fireflycore/go-event-driven/natsx"
 )
 
 type NATSConfig struct {
-	URL                string
-	CertDir            string
+	natsx.Config
 	ReceiptStream      string
 	ReceiptConsumer    string
 	ReceiptPublishRole string
@@ -23,8 +21,6 @@ type NATSConfig struct {
 	Consumer           string
 	Env                string
 	ProviderAppId      string
-	Publisher          natsjs.ClientConfig
-	Subscriber         natsjs.ClientConfig
 }
 
 type natsSettings struct {
@@ -41,7 +37,7 @@ type natsSettings struct {
 	ReceiptReceiveRole string `json:"receipt_receive_role"`
 }
 
-func LoadNATS(t *testing.T, roles ...string) NATSConfig {
+func LoadNATS(t *testing.T) NATSConfig {
 	t.Helper()
 	settings, directory := loadSettings(t)
 	input := settings.NATS
@@ -49,55 +45,34 @@ func LoadNATS(t *testing.T, roles ...string) NATSConfig {
 		t.Skip("NATS test requires nats settings; see test.md")
 	}
 	address := required(t, "nats.url", input.URL)
-	parsed, err := url.Parse(address)
-	if err != nil || parsed.Hostname() == "" {
-		t.Fatal("invalid nats.url")
-	}
-	cfg := NATSConfig{
-		URL:                address,
+	return NATSConfig{
+		Config: natsx.Config{
+			URL:        address,
+			CertDir:    testconfig.Path(directory, required(t, "nats.cert_dir", input.CertDir)),
+			ServerName: input.ServerName,
+			Name:       "go-event-driven-test",
+		},
 		Stream:             required(t, "nats.stream", input.Stream),
+		Consumer:           input.Consumer,
 		Env:                optional(input.Env, "test"),
 		ProviderAppId:      optional(input.ProviderAppId, "test_app"),
-		CertDir:            testconfig.Path(directory, required(t, "nats.cert_dir", input.CertDir)),
 		ReceiptStream:      strings.TrimSpace(input.ReceiptStream),
 		ReceiptConsumer:    strings.TrimSpace(input.ReceiptConsumer),
-		ReceiptPublishRole: input.ReceiptPublishRole, ReceiptReceiveRole: input.ReceiptReceiveRole,
+		ReceiptPublishRole: input.ReceiptPublishRole,
+		ReceiptReceiveRole: input.ReceiptReceiveRole,
 	}
-	for _, role := range roles {
-		switch role {
-		case "publisher":
-			cfg.Publisher = loadNATSClient(t, address, cfg.CertDir, input.ServerName, role)
-		case "consumer":
-			cfg.Consumer = required(t, "nats.consumer", input.Consumer)
-			cfg.Subscriber = loadNATSClient(t, address, cfg.CertDir, input.ServerName, role)
-		default:
-			t.Fatalf("unknown integration NATS role %q", role)
-		}
-	}
-	return cfg
 }
 
-func loadNATSClient(t *testing.T, address, directory, serverName, role string) natsjs.ClientConfig {
+// Clients 模拟服务在装配前建连，在所有借用方停止后释放连接。
+func (cfg NATSConfig) Clients(t *testing.T, roles ...string) natsx.Clients {
 	t.Helper()
-	file := func(name string) string { return testconfig.File(t, directory, "nats "+role+" "+name, name) }
-	creds, err := natsjs.LoadCredentialsFile(file(role + ".json"))
+	if slices.Contains(roles, "consumer") {
+		required(t, "nats.consumer", cfg.Consumer)
+	}
+	clients, err := natsx.New(&cfg.Config, roles...)
 	if err != nil {
-		t.Fatalf("invalid NATS %s credentials: %v", role, err)
+		t.Fatal(err)
 	}
-	cfg := natsjs.ClientConfig{
-		URL:            address,
-		Credentials:    creds,
-		ConnectTimeout: 10 * time.Second,
-		Name:           "go-event-driven-test-" + role,
-		TLS: natsjs.TLSConfig{
-			CACertPath:     file("ca.pem"),
-			ClientCertPath: file(role + ".pem"),
-			ClientKeyPath:  file(role + "-key.pem"),
-			ServerName:     serverName,
-		},
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("invalid NATS %s configuration: %v", role, err)
-	}
-	return cfg
+	t.Cleanup(clients.Close)
+	return clients
 }

@@ -37,10 +37,12 @@ type HandlerResult struct {
 }
 
 var (
-	// ErrRetryableOutcome 与 ErrUncertainOutcome 必须导致业务回滚，不能映射为成功。
+	// ErrRetryableOutcome 表示处理器要求回滚业务并等待重试。
 	ErrRetryableOutcome = errors.New("event: retryable handler outcome")
+	// ErrUncertainOutcome 表示执行结果未明，须保留尝试记录供后续核实。
 	ErrUncertainOutcome = errors.New("event: uncertain handler outcome")
-	ErrInvalidOutcome   = errors.New("event: invalid handler outcome")
+	// ErrInvalidOutcome 表示处理器返回了不支持的结果，事务不能按成功提交。
+	ErrInvalidOutcome = errors.New("event: invalid handler outcome")
 )
 
 // HandlerResultError 将结构化结果映射为事务控制语义，未知值显式拒绝。
@@ -101,6 +103,7 @@ func NewRejection(code, summary, resultRef string) *RejectionError {
 	}
 }
 
+// Error 返回业务拒绝码及其摘要。
 func (e *RejectionError) Error() string {
 	if e == nil {
 		return "event: rejected"
@@ -117,6 +120,7 @@ func (e *RejectionError) Error() string {
 	return "event: business rejected"
 }
 
+// Unwrap 返回业务拒绝所关联的底层错误。
 func (e *RejectionError) Unwrap() error {
 	if e == nil {
 		return nil

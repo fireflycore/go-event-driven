@@ -16,15 +16,8 @@ import (
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/gormx/tx"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
-
-type remoteDualPGConfig struct {
-	primary   eventtest.PostgresConfig
-	secondary eventtest.PostgresConfig
-}
 
 type businessOrder struct {
 	Id       string `gorm:"column:id;type:text;primaryKey"`
@@ -35,15 +28,6 @@ type businessOrder struct {
 
 func (businessOrder) TableName() string {
 	return "it_business_orders"
-}
-
-func loadRemoteDualPGConfig(t *testing.T) remoteDualPGConfig {
-	t.Helper()
-	primary, secondary := eventtest.LoadPostgresPair(t)
-	return remoteDualPGConfig{
-		primary:   primary,
-		secondary: secondary,
-	}
 }
 
 func openIsolatedSchemaDB(t *testing.T, ctx context.Context, node eventtest.PostgresConfig, schemaPrefix string) (*gorm.DB, *sql.DB, string) {
@@ -63,7 +47,7 @@ func openIsolatedSchemaDB(t *testing.T, ctx context.Context, node eventtest.Post
 	})
 
 	sqlDB := eventtest.OpenPostgres(t, node, schemaName)
-	eventtest.InitializeSchema(t, sqlDB)
+	gormDB := eventtest.InitializeSchema(t, sqlDB)
 	if _, err := sqlDB.ExecContext(ctx, `
 		CREATE TABLE it_business_orders (
 			id        TEXT   PRIMARY KEY,
@@ -75,14 +59,6 @@ func openIsolatedSchemaDB(t *testing.T, ctx context.Context, node eventtest.Post
 		t.Fatalf("create business test table on %s.%s: %v", node.Database, schemaName, err)
 	}
 
-	gormDB, err := gorm.Open(postgres.New(postgres.Config{
-		Conn: sqlDB,
-	}), &gorm.Config{
-		Logger: gormlogger.Discard,
-	})
-	if err != nil {
-		t.Fatalf("open gorm on %s.%s: %v", node.Database, schemaName, err)
-	}
 	return gormDB, sqlDB, schemaName
 }
 
@@ -96,19 +72,19 @@ func countTableRows(t *testing.T, db *gorm.DB, tableName string) int64 {
 }
 
 func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
-	cfg := loadRemoteDualPGConfig(t)
+	primary, secondary := eventtest.LoadPostgresPair(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	dbA, sqlA, schemaA := openIsolatedSchemaDB(t, ctx, cfg.primary, "it_outbox_a")
-	dbB, _, schemaB := openIsolatedSchemaDB(t, ctx, cfg.secondary, "it_outbox_b")
+	dbA, sqlA, schemaA := openIsolatedSchemaDB(t, ctx, primary, "it_outbox_a")
+	dbB, _, schemaB := openIsolatedSchemaDB(t, ctx, secondary, "it_outbox_b")
 
-	var pgVersion string
-	if err := sqlA.QueryRowContext(ctx, `SELECT version()`).Scan(&pgVersion); err != nil {
+	var dbVersion string
+	if err := sqlA.QueryRowContext(ctx, `SELECT version()`).Scan(&dbVersion); err != nil {
 		t.Fatalf("query version failed: %v", err)
 	}
 	t.Logf("connected primary=%s(%s) secondary=%s(%s) version=%q",
-		cfg.primary.Database, schemaA, cfg.secondary.Database, schemaB, pgVersion)
+		primary.Database, schemaA, secondary.Database, schemaB, dbVersion)
 
 	mgrA, err := tx.NewManager(dbA)
 	if err != nil {

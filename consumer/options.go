@@ -11,6 +11,8 @@ import (
 
 // Hooks 提供消费运行器的观测回调，不绑定特定日志/指标后端。
 type Hooks struct {
+	// StartProcessing 在路由校验通过后为本次消费或重驱建立上下文，结束时接收实际事务结果和错误。
+	StartProcessing func(ctx context.Context, scope string, env *event.Envelope) (context.Context, func(inbox.ProcessResult, error))
 	// OnProcessed 在事件业务处理与本地事务提交成功后触发。
 	OnProcessed func(ctx context.Context, env *event.Envelope, delivery Delivery)
 	// OnDuplicate 在命中同订阅已提交终态并复用结果时触发。

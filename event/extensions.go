@@ -39,12 +39,10 @@ var forbiddenExtensionSubstrings = []string{
 	"jwt",
 }
 
-// ExtensionPolicy 定义扩展元数据的严格白名单与敏感词硬拦截策略。
-// 默认零值策略不放行任何扩展键（必须显式配置白名单）。
+// ExtensionPolicy 限制发布方可写入的扩展字段，默认不允许任何扩展键。
 type ExtensionPolicy struct {
+	// allowedKeys 限定业务方可附加到事件的扩展键。
 	allowedKeys map[string]struct{}
-	maxCount    int
-	maxValueLen int
 }
 
 // NewExtensionPolicy 构造基于显式白名单的扩展元数据校验策略。
@@ -60,11 +58,7 @@ func NewExtensionPolicy(allowedKeys ...string) (*ExtensionPolicy, error) {
 		}
 		allowed[rawKey] = struct{}{}
 	}
-	return &ExtensionPolicy{
-		allowedKeys: allowed,
-		maxCount:    defaultMaxExtensionCount,
-		maxValueLen: defaultMaxExtensionValue,
-	}, nil
+	return &ExtensionPolicy{allowedKeys: allowed}, nil
 }
 
 // SanitizeAndValidate 校验扩展键值对是否满足白名单、安全黑名单与长度约束，并返回防御性拷贝。
@@ -72,46 +66,25 @@ func (p *ExtensionPolicy) SanitizeAndValidate(in map[string]string) (map[string]
 	if len(in) == 0 {
 		return nil, nil
 	}
-	maxCount := defaultMaxExtensionCount
-	maxValueLen := defaultMaxExtensionValue
+	if err := ValidateEnvelopeExtensions(in); err != nil {
+		return nil, err
+	}
 	var allowed map[string]struct{}
 	if p != nil {
 		allowed = p.allowedKeys
-		if p.maxCount > 0 {
-			maxCount = p.maxCount
-		}
-		if p.maxValueLen > 0 {
-			maxValueLen = p.maxValueLen
-		}
 	}
-	if len(in) > maxCount {
-		return nil, fmt.Errorf("%w: extension count %d exceeds max %d", ErrInvalidExtension, len(in), maxCount)
-	}
-
 	out := make(map[string]string, len(in))
 	for k, v := range in {
-		if err := validateExtensionKeyFormat(k); err != nil {
-			return nil, err
-		}
-		if err := rejectSensitiveExtensionKey(k); err != nil {
-			return nil, err
-		}
 		if _, ok := allowed[k]; !ok {
 			return nil, fmt.Errorf("%w: %q", ErrExtensionNotAllowed, k)
-		}
-		if err := validateExtensionValue(k, v, maxValueLen); err != nil {
-			return nil, err
 		}
 		out[k] = v
 	}
 	return out, nil
 }
 
-// ValidateEnvelopeExtensions 对已存在或反序列化得到的 Envelope 扩展字段执行基础格式与敏感头硬拦截检查。
+// ValidateEnvelopeExtensions 校验扩展字段的数量、键名和值，并拒绝敏感字段。
 func ValidateEnvelopeExtensions(in map[string]string) error {
-	if len(in) == 0 {
-		return nil
-	}
 	if len(in) > defaultMaxExtensionCount {
 		return fmt.Errorf("%w: extension count %d exceeds max %d", ErrInvalidExtension, len(in), defaultMaxExtensionCount)
 	}
@@ -122,7 +95,7 @@ func ValidateEnvelopeExtensions(in map[string]string) error {
 		if err := rejectSensitiveExtensionKey(k); err != nil {
 			return err
 		}
-		if err := validateExtensionValue(k, v, defaultMaxExtensionValue); err != nil {
+		if err := validateExtensionValue(k, v); err != nil {
 			return err
 		}
 	}
@@ -163,9 +136,9 @@ func rejectSensitiveExtensionKey(key string) error {
 	return nil
 }
 
-func validateExtensionValue(key, value string, maxLen int) error {
-	if len(value) > maxLen {
-		return fmt.Errorf("%w: extension %q value exceeds %d bytes", ErrInvalidExtension, key, maxLen)
+func validateExtensionValue(key, value string) error {
+	if len(value) > defaultMaxExtensionValue {
+		return fmt.Errorf("%w: extension %q value exceeds %d bytes", ErrInvalidExtension, key, defaultMaxExtensionValue)
 	}
 	for i := 0; i < len(value); i++ {
 		if value[i] < 0x20 || value[i] == 0x7f {

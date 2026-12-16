@@ -16,15 +16,21 @@ const (
 
 // Config 配置消费运行器的拉取批次、等待超时、失败延迟重投及优雅退出时限。
 type Config struct {
-	BatchSize         int
-	FetchMaxWait      time.Duration
-	RetryDelay        time.Duration
-	ProcessTimeout    time.Duration
-	GracePeriod       time.Duration
+	// BatchSize 是一次拉取的最大消息数，须符合服务端批量与待确认上限。
+	BatchSize int
+	// FetchMaxWait 是单次拉取的最长等待时间。
+	FetchMaxWait time.Duration
+	// RetryDelay 是拉取失败或暂态故障后的重试间隔。
+	RetryDelay time.Duration
+	// ProcessTimeout 限制单条消息的事务处理时间。
+	ProcessTimeout time.Duration
+	// GracePeriod 限制父请求结束后完成隔离或消息确认的时间。
+	GracePeriod time.Duration
+	// HeartbeatInterval 是处理期间发送进度确认的间隔上限，实际值还受 AckWait 限制。
 	HeartbeatInterval time.Duration
 }
 
-// DefaultConfig 返回 默认消费运行器配置。
+// DefaultConfig 返回默认消费运行器配置。
 func DefaultConfig() Config {
 	return Config{
 		BatchSize:         defaultBatchSize,

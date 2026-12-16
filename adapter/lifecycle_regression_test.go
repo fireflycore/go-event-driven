@@ -9,16 +9,6 @@ import (
 	"time"
 )
 
-func TestApplicationDisabledIsReady(t *testing.T) {
-	app, err := NewApplication(ApplicationConfig{}, nil, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if app.Status().Enabled || !app.Ready() {
-		t.Fatalf("disabled application: %+v", app.Status())
-	}
-}
-
 func TestApplicationRunPrecheckFailure(t *testing.T) {
 	failure := errors.New("binding unavailable")
 	cleaned := false
@@ -33,7 +23,7 @@ func TestApplicationRunPrecheckFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app := &Application{runtime: rt}
+	app := &Application{runtime: rt, metrics: &Metrics{}}
 	err = app.Run(t.Context())
 	if !errors.Is(err, ErrPrecheckFailed) || !errors.Is(err, failure) || app.Ready() || !cleaned {
 		t.Fatalf("err=%v status=%+v cleaned=%v", err, app.Status(), cleaned)
@@ -77,7 +67,7 @@ func testApplicationRun(t *testing.T, workerErr error) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		app := &Application{runtime: rt}
+		app := &Application{runtime: rt, metrics: &Metrics{}}
 		done := make(chan error, 1)
 		go func() { done <- app.Run(t.Context()) }()
 		synctest.Wait()
@@ -185,5 +175,19 @@ func TestStartSupervisesFatalWorkerAndCleansUp(t *testing.T) {
 	}
 	if rt.Status().State != StateFailed {
 		t.Fatalf("fatal worker still reported healthy: %+v", rt.Status())
+	}
+}
+
+func TestRepeatedRunDoesNotStopActiveRuntime(t *testing.T) {
+	rt, err := NewRuntime(DefaultRuntimeConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Stop(context.Background())
+	if err := rt.Run(t.Context()); !errors.Is(err, ErrAlreadyStarted) || !rt.Ready() {
+		t.Fatalf("second Run affected the active runtime: err=%v, state=%s", err, rt.Status().State)
 	}
 }

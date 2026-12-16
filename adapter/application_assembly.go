@@ -1,113 +1,82 @@
 package adapter
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/consumer"
+	"github.com/fireflycore/go-event-driven/entity"
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/natsjs"
+	"github.com/fireflycore/go-event-driven/natsx"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-event-driven/relay"
 	"github.com/fireflycore/go-micro/logger"
-	"github.com/fireflycore/gormx/tx"
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
-// natsConnectFn 默认调用 natsjs.Connect；测试可替换为探针。
-var natsConnectFn = func(cfg natsjs.ClientConfig) (*nats.Conn, jetstream.JetStream, error) {
-	return natsjs.Connect(cfg)
-}
-
-func (a *Application) assemble(config ApplicationConfig, identity event.ProducerIdentity, manager *tx.Manager, catalog *Catalog, log *logger.ServerLogger, extra []RuntimeOption) (retErr error) {
-	db, err := manager.DB(context.Background())
+func (a *Application) assemble(
+	config ApplicationConfig,
+	identity event.ProducerIdentity,
+	clients natsx.Clients,
+	catalog *Catalog,
+	log *logger.ServerLogger,
+	extra []RuntimeOption,
+) (retErr error) {
+	db, err := a.txManager.DB(context.Background())
 	if err != nil {
 		return err
 	}
-	// 当前队列、回执和隔离存储使用 PostgreSQL 专用 SQL，连接消息服务前检查方言。
-	if dialect := db.Dialector.Name(); dialect != "postgres" {
-		return fmt.Errorf("%w: event storage requires PostgreSQL, got %q", ErrInvalidConfig, dialect)
+	if err := entity.ValidateDialect(db.Dialector.Name()); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		return err
-	}
-	a.sqlDB = sqlDB
-	a.txManager = manager
-	a.receiptStore, err = receipt.NewPGReceiverStore(sqlDB)
-	if err != nil {
-		return err
-	}
-
-	var cleanups []CleanupFunc
-	defer func() {
-		if retErr != nil {
-			for i := len(cleanups) - 1; i >= 0; i-- {
-				retErr = errors.Join(retErr, cleanups[i](context.Background()))
-			}
+	for _, role := range config.NATSRoles() {
+		if clients[role] == nil {
+			return fmt.Errorf("%w: missing NATS client for role %q", ErrInvalidConfig, role)
 		}
-	}()
+	}
+
+	a.queue, err = outbox.NewQueue(a.txManager)
+	if err != nil {
+		return err
+	}
+	a.inbox, err = inbox.NewStore(db)
+	if err != nil {
+		return err
+	}
+	a.receiptStore, err = receipt.NewReceiverStore(db)
+	if err != nil {
+		return err
+	}
+
 	var options []RuntimeOption
-	clients := make(map[string]jetstream.JetStream)
-	connect := func(role string) (jetstream.JetStream, error) {
-		if js, exists := clients[role]; exists {
-			return js, nil
-		}
-		clientConfig, err := config.clientConfig(role)
-		if err != nil {
-			return nil, err
-		}
-		connection, js, err := natsConnectFn(clientConfig)
-		if err != nil {
-			return nil, err
-		}
-		cleanup := func(context.Context) error {
-			connection.Close()
-			return nil
-		}
-		clients[role] = js
-		cleanups = append(cleanups, cleanup)
-		options = append(options, WithCleanup("nats."+role, cleanup))
-		return js, nil
-	}
 	metricsConfig := MetricsConfig{
 		Logger:    log,
 		Consumers: make(map[string]ConsumerStatsInspector),
 	}
 
-	var queue *outbox.PGQueue
 	var publisher *natsjs.Publisher
 	var wakeup *outbox.WakeupSignal
 	if config.Publisher != nil {
-		js, err := connect(credentialRole(config.Publisher.Role, "publisher"))
-		if err != nil {
-			return err
-		}
-		publisher, err = natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(config.Publisher.Stream, "evt."+identity.Env+"."+identity.ServiceAppId+"."))
+		js := clients[cmp.Or(config.Publisher.Role, "publisher")]
+		prefix := "evt." + identity.Env + "." + identity.ServiceAppId + "."
+		publisher, err = natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(config.Publisher.Stream, prefix))
 		if err != nil {
 			return err
 		}
 		options = append(options, WithPrecheck("publisher", applicationPublisherPrecheck(publisher, identity, catalog.publications)))
-		queue, err = outbox.NewPGQueue(sqlDB)
-		if err != nil {
-			return err
-		}
-		metricsConfig.OutboxCounter = queue
-
-		// Publish 先检查发布声明，构建器复用注册时已校验的契约。
-		a.publications = catalog.publications
+		metricsConfig.OutboxCounter = a.queue
 		builder, err := event.NewBuilder(identity, catalog.registry)
 		if err != nil {
 			return err
 		}
 		wakeup = outbox.NewWakeupSignal()
-		store, err := outbox.NewStore(manager, builder, outbox.WithNotifier(wakeup))
+		store, err := outbox.NewStore(a.txManager, builder, outbox.WithNotifier(wakeup))
 		if err != nil {
 			return err
 		}
@@ -125,19 +94,14 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		ExecutorRegion:   identity.HomeRegion,
 	}
 	if config.Receipt != nil && config.Receipt.PublishStream != "" {
-		js, err := connect(credentialRole(config.Receipt.PublishRole, "publisher"))
+		js := clients[cmp.Or(config.Receipt.PublishRole, "publisher")]
+		prefix := receipt.SubjectPrefix + "." + identity.Env + "."
+		rcptPub, err := natsjs.NewReceiptPublisher(js, natsjs.DefaultPublisherConfig(config.Receipt.PublishStream, prefix))
 		if err != nil {
 			return err
 		}
-		rcptPub, err := natsjs.NewReceiptPublisher(js, natsjs.DefaultPublisherConfig(config.Receipt.PublishStream, receipt.SubjectPrefix+"."+identity.Env+"."))
-		if err != nil {
-			return err
-		}
-		options = append(options, WithPrecheck("receipt_publisher", func(ctx context.Context) error {
-			_, err := rcptPub.VerifyBinding(ctx)
-			return err
-		}))
-		rcptQueue, err := receipt.NewPGOutboxQueue(sqlDB)
+		options = append(options, WithPrecheck("receipt_publisher", PublisherBindingPrecheck(rcptPub)))
+		rcptQueue, err := receipt.NewOutboxQueue(db)
 		if err != nil {
 			return err
 		}
@@ -146,23 +110,19 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		if err != nil {
 			return err
 		}
+		rcptRelay.OnError = receiptErrorHandler(log, "receipt_relay")
 		options = append(options, WithWorker("receipt_relay", rcptRelay))
 		receiptOpts.Enabled = true
 		receiptOpts.NotifyRelay = receiptWakeup.Notify
 	}
-	if config.Receipt != nil && config.Receipt.ReceiveStream != "" && config.Receipt.ReceiveConsumer != "" {
-		js, err := connect(credentialRole(config.Receipt.ReceiveRole, "consumer"))
+	if config.Receipt != nil && config.Receipt.ReceiveStream != "" {
+		js := clients[cmp.Or(config.Receipt.ReceiveRole, "consumer")]
+		rcptPull, err := natsjs.NewPullConsumer(js,
+			natsjs.DefaultConsumerConfig(config.Receipt.ReceiveStream, config.Receipt.ReceiveConsumer, identity.Env))
 		if err != nil {
 			return err
 		}
-		rcptPull, err := natsjs.NewPullConsumer(js, natsjs.DefaultConsumerConfig(config.Receipt.ReceiveStream, config.Receipt.ReceiveConsumer, identity.Env))
-		if err != nil {
-			return err
-		}
-		options = append(options, WithPrecheck("receipt_receiver", func(ctx context.Context) error {
-			_, err := rcptPull.VerifyBinding(ctx)
-			return err
-		}))
+		options = append(options, WithPrecheck("receipt_receiver", ConsumerBindingPrecheck(rcptPull)))
 		rcptReceiver, err := receipt.NewReceiverWorker(&natsReceiptSource{pull: rcptPull}, a.receiptStore, receipt.ReceiverConfig{
 			FetchBatch:      config.Receipt.FetchBatch,
 			ExpectedEnv:     identity.Env,
@@ -171,28 +131,23 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		if err != nil {
 			return err
 		}
+		rcptReceiver.OnError = receiptErrorHandler(log, "receipt_receiver")
 		options = append(options, WithWorker("receipt_receiver", rcptReceiver))
 	}
 
 	groups := catalog.groupNames()
 	pulls := make(map[string]*natsjs.PullConsumer, len(groups))
-	var quarantineStore *quarantine.PGStore
+	var quarantineStore *quarantine.Store
 	if len(groups) > 0 {
-		quarantineStore, err = quarantine.NewPGStore(sqlDB, quarantine.WithTransactionManager(manager))
+		quarantineStore, err = quarantine.NewStore(a.txManager)
 		if err != nil {
 			return err
 		}
 		metricsConfig.Quarantine = quarantineStore
-		metricsConfig.InboxCounter, err = NewPGInboxStatusCounter(sqlDB)
-		if err != nil {
-			return err
-		}
+		metricsConfig.InboxCounter = a.inbox
 		for _, group := range groups {
 			subscription := config.Subscriptions[group]
-			js, err := connect(credentialRole(subscription.Role, "consumer"))
-			if err != nil {
-				return err
-			}
+			js := clients[cmp.Or(subscription.Role, "consumer")]
 			pull, err := natsjs.NewPullConsumer(js, natsjs.DefaultConsumerConfig(subscription.Stream, subscription.Consumer, identity.Env))
 			if err != nil {
 				return err
@@ -206,12 +161,16 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 	if err != nil {
 		return err
 	}
-	cleanupMetrics := func(context.Context) error { return metrics.Close() }
-	cleanups = append(cleanups, cleanupMetrics)
-	options = append(options, WithCleanup("event_metrics", cleanupMetrics))
+	defer func() {
+		if retErr != nil {
+			retErr = errors.Join(retErr, metrics.Close())
+		}
+	}()
+	options = append(options, WithCleanup("event_metrics", func(context.Context) error { return metrics.Close() }))
 
 	if publisher != nil {
-		worker, err := relay.NewWorker(queue, publisher, relay.DefaultConfig(), relay.WithWakeup(wakeup.C()), relay.WithHooks(NewRelayHooks(log, metrics)))
+		worker, err := relay.NewWorker(a.queue, publisher, relay.DefaultConfig(),
+			relay.WithWakeup(wakeup.C()), relay.WithHooks(metrics.RelayHooks()))
 		if err != nil {
 			return err
 		}
@@ -224,9 +183,11 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 		bindings := catalog.bindings(group, identity.Env)
 		options = append(options, WithPrecheck("consumer."+group, applicationConsumerPrecheck(pulls[group], catalog.registry, bindings)))
 		intakeScope := subscription.intakeScope(identity.ServiceAppId, group)
-		runner, err := consumer.NewRunner(pulls[group], catalog.registry, manager, consumer.Config{BatchSize: subscription.FetchBatch}, bindings,
+		hooks := metrics.ConsumerHooks()
+		hooks.StartProcessing = startConsumerTrace
+		runner, err := consumer.NewRunner(pulls[group], catalog.registry, a.txManager, consumer.Config{BatchSize: subscription.FetchBatch}, bindings,
 			consumer.WithQuarantine(quarantineStore, consumer.DefaultQuarantineConfig(intakeScope)),
-			consumer.WithHooks(NewConsumerHooks(log, metrics)),
+			consumer.WithHooks(hooks),
 			consumer.WithReceiptOptions(receiptOpts),
 		)
 		if err != nil {
@@ -239,7 +200,8 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 	}
 
 	if quarantineStore != nil {
-		recovery, err := quarantine.NewWorker(quarantineStore, replayByScope(replayers), quarantine.DefaultWorkerConfig(), quarantine.WithWorkerHooks(NewQuarantineWorkerHooks(log, metrics)))
+		recovery, err := quarantine.NewWorker(quarantineStore, replayByScope(replayers),
+			quarantine.DefaultWorkerConfig(), quarantine.WithWorkerHooks(metrics.QuarantineWorkerHooks()))
 		if err != nil {
 			return err
 		}
@@ -248,9 +210,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 
 	options = append(options, WithWorker("event_metrics", metrics))
 	options = append(options, extra...)
-	a.runtime, err = NewRuntime(RuntimeConfig{
-		Logger: log,
-	}, options...)
+	a.runtime, err = NewRuntime(RuntimeConfig{Logger: log}, options...)
 	if err != nil {
 		return err
 	}
@@ -260,10 +220,7 @@ func (a *Application) assemble(config ApplicationConfig, identity event.Producer
 
 func replayByScope(replayers map[string]quarantine.Replayer) quarantine.Replayer {
 	return func(ctx context.Context, record quarantine.Record) error {
-		scope := record.TargetConsumerScope
-		if scope == "" {
-			scope = record.ConsumerScope
-		}
+		scope := cmp.Or(record.TargetConsumerScope, record.ConsumerScope)
 		replay, exists := replayers[scope]
 		if !exists {
 			return fmt.Errorf("%w: no registered replay handler for %q", ErrInvalidConfig, scope)
@@ -277,6 +234,7 @@ type natsReceiptPublisher struct {
 	pub *natsjs.Publisher
 }
 
+// Publish 使用回执编号作为消息去重键，同一事件的不同回执可独立投递。
 func (p *natsReceiptPublisher) Publish(ctx context.Context, subject, msgId string, data []byte) error {
 	return p.pub.Publish(ctx, relay.Message{
 		EventId:       msgId,
@@ -290,6 +248,7 @@ type natsReceiptSource struct {
 	pull *natsjs.PullConsumer
 }
 
+// Fetch 将消息交给回执接收器，保留原投递的确认和重试操作。
 func (s *natsReceiptSource) Fetch(ctx context.Context, batch int, maxWait time.Duration) ([]receipt.Delivery, error) {
 	items, err := s.pull.Fetch(ctx, batch, maxWait)
 	if err != nil {

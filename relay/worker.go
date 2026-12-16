@@ -21,18 +21,27 @@ const (
 
 // Config 配置 Polling Relay Worker 的批大小、轮询周期、租约、重试预算、安全清理与优雅退出时限。
 type Config struct {
-	BatchSize        int
-	PollInterval     time.Duration
-	LeaseDuration    time.Duration
-	PublishTimeout   time.Duration
-	MaxRetries       int32
-	CleanupInterval  time.Duration
-	SentRetention    time.Duration
+	// BatchSize 限制一次领取的事件数。
+	BatchSize int
+	// PollInterval 是无提交唤醒时的轮询间隔。
+	PollInterval time.Duration
+	// LeaseDuration 是每次领取或续租获得的独占时长。
+	LeaseDuration time.Duration
+	// PublishTimeout 是单次发布等待确认的上限，须短于租约。
+	PublishTimeout time.Duration
+	// MaxRetries 是转入 DEAD 前允许的累计失败次数。
+	MaxRetries int32
+	// CleanupInterval 为定时清理间隔，零表示关闭自动清理。
+	CleanupInterval time.Duration
+	// SentRetention 是已发送事件自确认起保留的时长。
+	SentRetention time.Duration
+	// CleanupBatchSize 限制单次清理的记录数。
 	CleanupBatchSize int
-	GracePeriod      time.Duration
+	// GracePeriod 是发送后写回投递结果的时间上限。
+	GracePeriod time.Duration
 }
 
-// DefaultConfig 返回默认 Relay 配置（默认关闭自动清理，需显式设置 SentRetention 开启）。
+// DefaultConfig 返回默认 Relay 配置（开启自动清理须同时设置 CleanupInterval 和 SentRetention）。
 func DefaultConfig() Config {
 	return Config{
 		BatchSize:        defaultBatchSize,
@@ -110,12 +119,18 @@ func (c Config) Validate() error {
 
 // Hooks 提供非侵入式的观测与指标回调入口（不绑定特定日志或指标后端）。
 type Hooks struct {
+	// OnPublished 在收到发布确认且状态已写为 SENT 后调用。
 	OnPublished func(ctx context.Context, rec outbox.ClaimedRecord)
-	OnRetry     func(ctx context.Context, rec outbox.ClaimedRecord, nextRetryAt time.Time, err error)
-	OnDead      func(ctx context.Context, rec outbox.ClaimedRecord, err error)
+	// OnRetry 报告已安排的下次投递时间和本次失败原因。
+	OnRetry func(ctx context.Context, rec outbox.ClaimedRecord, nextRetryAt time.Time, err error)
+	// OnDead 在累计失败达到上限并转入 DEAD 后调用。
+	OnDead func(ctx context.Context, rec outbox.ClaimedRecord, err error)
+	// OnFenceLost 报告当前令牌失效的处理阶段。
 	OnFenceLost func(ctx context.Context, rec outbox.ClaimedRecord, phase string)
-	OnError     func(ctx context.Context, stage string, err error)
-	OnPurged    func(ctx context.Context, deleted int64)
+	// OnError 报告领取、续租、状态写回或清理错误。
+	OnError func(ctx context.Context, stage string, err error)
+	// OnPurged 在实际删除过期记录后报告删除数量。
+	OnPurged func(ctx context.Context, deleted int64)
 }
 
 // WorkerOption 配置 Relay Worker 的可选组件。
@@ -155,13 +170,20 @@ func WithClock(now func() time.Time) WorkerOption {
 
 // Worker 实现基于 Polling + AfterCommit 唤醒 + CAS Fencing 的 Outbox 投递器。
 type Worker struct {
-	queue     outbox.RelayQueue
+	// queue 提供事件领取、续租、状态更新和清理。
+	queue outbox.RelayQueue
+	// publisher 等待消息系统确认事件已持久化。
 	publisher Publisher
-	cfg       Config
-	wakeupCh  <-chan struct{}
-	backoff   Backoff
-	hooks     Hooks
-	now       func() time.Time
+	// cfg 保存生效的发布、重试和清理参数。
+	cfg Config
+	// wakeupCh 接收业务事务提交后的唤醒信号，未配置时依赖轮询。
+	wakeupCh <-chan struct{}
+	// backoff 按累计投递失败次数计算下次重试间隔。
+	backoff Backoff
+	// hooks 接收发布结果和运行错误。
+	hooks Hooks
+	// now 用于计算租期、下次重试时间和清理截止时间。
+	now func() time.Time
 }
 
 // NewWorker 创建 Relay Worker。构造过程不访问数据库或 Broker，也不执行 AutoMigrate。
@@ -181,9 +203,7 @@ func NewWorker(queue outbox.RelayQueue, publisher Publisher, cfg Config, opts ..
 		publisher: publisher,
 		cfg:       cfg,
 		backoff:   DefaultBackoff(),
-		now: func() time.Time {
-			return time.Now().UTC()
-		},
+		now:       time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -196,10 +216,6 @@ func NewWorker(queue outbox.RelayQueue, publisher Publisher, cfg Config, opts ..
 // Run 启动双触发（AfterCommit 唤醒 + 定时轮询）Relay 主循环，直到 ctx 取消。
 // 退出时停止领取新批次，并在 GracePeriod 内完成当前已发出记录的状态回写。
 func (w *Worker) Run(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	pollTicker := time.NewTicker(w.cfg.PollInterval)
 	defer pollTicker.Stop()
 
@@ -247,9 +263,6 @@ func (w *Worker) drain(ctx context.Context) {
 
 // ProcessOnce 同步执行单轮短事务抢占、事务外发布及 CAS 状态回写，返回本轮抢占记录数。
 func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
@@ -274,9 +287,6 @@ func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
 
 // PurgeOnce 显式执行一次已发送历史记录的安全清理（仅清理超 SentRetention 且 status='SENT' 记录）。
 func (w *Worker) PurgeOnce(ctx context.Context) (int64, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if w.cfg.SentRetention <= 0 {
 		return 0, nil
 	}

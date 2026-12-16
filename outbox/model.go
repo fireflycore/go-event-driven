@@ -1,15 +1,14 @@
 package outbox
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"bytes"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/entity"
 	"github.com/fireflycore/go-event-driven/event"
 )
 
-// TableName 为 普通可变投递队列表名。
+// TableName 为事件投递队列表名。
 const TableName = "sys_outbox"
 
 // Status 表示 sys_outbox 记录的投递生命周期状态。
@@ -23,7 +22,7 @@ const (
 )
 
 // Record 映射 sys_outbox 标准基础设施表。
-// AggregateVersion 以 int64 映射 PostgreSQL BIGINT，需经 event.ToSignedVersion 安全转换避免 uint64 静默溢出。
+// AggregateVersion 以 int64 映射 BIGINT，需经 event.ToSignedVersion 安全转换避免 uint64 静默溢出。
 type Record = entity.Outbox
 
 // NewRecordFromPrepared 将冻结的 PreparedEvent 转换为待落盘的 sys_outbox 记录。
@@ -35,40 +34,33 @@ func NewRecordFromPrepared(prepared *event.PreparedEvent, now time.Time) (*Recor
 	if err := prepared.Validate(); err != nil {
 		return nil, err
 	}
-	signedVer, err := event.ToSignedVersion(prepared.AggregateVersion)
-	if err != nil {
-		return nil, err
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	} else {
-		now = now.UTC()
-	}
-	copiedBytes := make([]byte, len(prepared.EnvelopeBytes))
-	copy(copiedBytes, prepared.EnvelopeBytes)
-	digest := sha256.Sum256(copiedBytes)
-	payloadVersion := prepared.Envelope.PayloadVersion
-	if payloadVersion == "" {
-		payloadVersion = "v1"
-	}
+	rec := recordFromBuilt(prepared, now)
+	// 外部调用者仍持有原切片，不能影响返回记录。
+	rec.EnvelopeBytes = bytes.Clone(rec.EnvelopeBytes)
+	return rec, nil
+}
 
+// Builder.Build 和 PreparedEvent.Validate 均已检查 BIGINT 范围和信封内容。
+func recordFromBuilt(prepared *event.PreparedEvent, now time.Time) *Record {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC()
 	return &Record{
 		Id:               prepared.EventId,
 		Subject:          prepared.Subject,
 		EventType:        prepared.EventType,
-		PayloadVersion:   payloadVersion,
+		PayloadVersion:   prepared.Envelope.PayloadVersion,
 		SourceService:    prepared.Envelope.SourceAppId,
 		SourceInstance:   prepared.Envelope.SourceInstanceId,
 		SourceRegion:     prepared.Envelope.SourceRegion,
 		AggregateType:    prepared.AggregateType,
 		AggregateId:      prepared.AggregateId,
-		AggregateVersion: signedVer,
-		ContentDigest:    hex.EncodeToString(digest[:]),
-		EnvelopeBytes:    copiedBytes,
+		AggregateVersion: int64(prepared.AggregateVersion),
+		ContentDigest:    prepared.ContentDigest(),
+		EnvelopeBytes:    prepared.EnvelopeBytes,
 		Status:           StatusPending,
-		ClaimToken:       0,
-		RetryCount:       0,
 		NextRetryAt:      now,
 		CreatedAt:        now,
-	}, nil
+	}
 }

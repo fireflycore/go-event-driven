@@ -3,12 +3,15 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/fireflycore/go-event-driven/natsjs"
+	"github.com/fireflycore/go-micro/logger"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"go.uber.org/zap"
 )
 
 // Metrics 注册并维护发布、消费、执行未明、隔离和 Stream 留存余量指标。
@@ -43,7 +46,7 @@ type Metrics struct {
 	consumerFailureCounter metric.Int64Counter
 	// consumerPanicCounter 记录消费回调触发 panic 被捕获的累计次数。
 	consumerPanicCounter metric.Int64Counter
-	// quarantineResolvedCounter 记录隔离消息重放或人工解决完成的累计次数。
+	// quarantineResolvedCounter 记录后台重驱成功并标记为已解决的累计次数。
 	quarantineResolvedCounter metric.Int64Counter
 	// quarantineRedriveFailed 记录隔离消息重放执行失败的累计次数。
 	quarantineRedriveFailed metric.Int64Counter
@@ -56,25 +59,26 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = logger.NewServerLogger(zap.NewNop())
+	}
 	meter := cfg.Meter
 	if meter == nil {
 		meter = otel.Meter(TracerName)
 	}
 
-	consumersCopy := make(map[string]ConsumerStatsInspector, len(cfg.Consumers))
-	for k, v := range cfg.Consumers {
-		if k == "" || v == nil {
+	for name, inspector := range cfg.Consumers {
+		if name == "" || inspector == nil {
 			return nil, fmt.Errorf("%w: consumer metrics inspector name and instance must be non-empty", ErrInvalidConfig)
 		}
-		consumersCopy[k] = v
 	}
-	cfg.Consumers = consumersCopy
+	cfg.Consumers = maps.Clone(cfg.Consumers)
 	cfg.Meter = meter
 
 	m := &Metrics{
 		cfg: cfg,
 		snapshot: MetricsSnapshot{
-			Consumers: make(map[string]natsjs.ConsumerStats, len(consumersCopy)),
+			Consumers: make(map[string]natsjs.ConsumerStats, len(cfg.Consumers)),
 		},
 	}
 
@@ -124,7 +128,7 @@ func NewMetrics(cfg MetricsConfig) (*Metrics, error) {
 	}
 	quarantineOpenGauge, err := meter.Int64ObservableGauge(
 		"quarantine_open_count",
-		metric.WithDescription("Number of open sys_event_quarantine records (RETRY_PENDING + QUARANTINED + RETRYING)"),
+		metric.WithDescription("Number of open sys_event_quarantine records (QUARANTINED + RETRYING)"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("adapter: register quarantine_open_count: %w", err)

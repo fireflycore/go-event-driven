@@ -2,7 +2,6 @@ package natsjs
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -11,42 +10,33 @@ import (
 // ConsumerStats 描述单条受控 Pull Consumer 的实时消费滞后、最老未确认年龄与留存余量快照。
 // 仅依赖已授权的 $JS.API.CONSUMER.INFO 与启动期绑定的 Stream MaxAge，不申请额外 Broker 权限。
 type ConsumerStats struct {
-	StreamName        string
-	ConsumerName      string
-	NumPending        uint64
-	NumAckPending     int
-	NumRedelivered    int
-	Lag               uint64
-	OldestUnackedAge  time.Duration
-	StreamMaxAge      time.Duration
+	// StreamName 是采样的消息流名称。
+	StreamName string
+	// ConsumerName 是采样的持久消费者名称。
+	ConsumerName string
+	// NumPending 是尚未投递的消息数。
+	NumPending uint64
+	// NumAckPending 是已投递但尚未确认的消息数。
+	NumAckPending int
+	// NumRedelivered 是服务端报告的重投消息数。
+	NumRedelivered int
+	// Lag 是待投递与待确认消息数之和。
+	Lag uint64
+	// OldestUnackedAge 是根据本地消息时间和服务端进度估算的最老未确认消息年龄。
+	OldestUnackedAge time.Duration
+	// StreamMaxAge 是流配置的最长保留时间，零表示未设置时限。
+	StreamMaxAge time.Duration
+	// RetentionHeadroom 是最老未确认消息距过期的估算时长，仅在 StreamMaxAge 为正时有效。
 	RetentionHeadroom time.Duration
 }
 
 // InspectStats 仅通过 $JS.API.CONSUMER.INFO 只读采集消费滞后、最老未确认年龄与 Stream 留存余量。
 func (c *PullConsumer) InspectStats(ctx context.Context) (ConsumerStats, error) {
-	if c == nil || c.client == nil {
-		return ConsumerStats{}, fmt.Errorf("%w: nil pull consumer", ErrInvalidConfig)
+	binding, err := c.loadBinding(ctx)
+	if err != nil {
+		return ConsumerStats{}, err
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	c.mu.RLock()
-	cons := c.boundConsumer
-	maxAge := c.streamMaxAge
-	c.mu.RUnlock()
-
-	if cons == nil {
-		if _, err := c.VerifyBinding(ctx); err != nil {
-			return ConsumerStats{}, err
-		}
-		c.mu.RLock()
-		cons = c.boundConsumer
-		maxAge = c.streamMaxAge
-		c.mu.RUnlock()
-	}
-
-	info, err := cons.Info(ctx)
+	info, err := binding.consumer.Info(ctx)
 	if err != nil {
 		return ConsumerStats{}, classifyConsumerError(err)
 	}
@@ -60,14 +50,6 @@ func (c *PullConsumer) InspectStats(ctx context.Context) (ConsumerStats, error) 
 	lag := info.NumPending + uint64(ackPending)
 	oldestAge := c.computeOldestUnackedAge(info, serverNow)
 
-	var headroom time.Duration
-	if maxAge > 0 {
-		headroom = maxAge - oldestAge
-		if headroom < 0 {
-			headroom = 0
-		}
-	}
-
 	return ConsumerStats{
 		StreamName:        c.cfg.StreamName,
 		ConsumerName:      c.cfg.ConsumerName,
@@ -76,8 +58,8 @@ func (c *PullConsumer) InspectStats(ctx context.Context) (ConsumerStats, error) 
 		NumRedelivered:    max(0, info.NumRedelivered),
 		Lag:               lag,
 		OldestUnackedAge:  oldestAge,
-		StreamMaxAge:      maxAge,
-		RetentionHeadroom: headroom,
+		StreamMaxAge:      binding.maxAge,
+		RetentionHeadroom: max(0, binding.maxAge-oldestAge),
 	}, nil
 }
 
@@ -86,9 +68,6 @@ func (c *PullConsumer) trackUnacked(seq uint64, ts time.Time) {
 		return
 	}
 	c.mu.Lock()
-	if c.unackedTimes == nil {
-		c.unackedTimes = make(map[uint64]time.Time)
-	}
 	c.unackedTimes[seq] = ts.UTC()
 	c.mu.Unlock()
 }
@@ -103,10 +82,6 @@ func (c *PullConsumer) untrackUnacked(seq uint64) {
 }
 
 func (c *PullConsumer) computeOldestUnackedAge(info *jetstream.ConsumerInfo, serverNow time.Time) time.Duration {
-	if info == nil {
-		return 0
-	}
-
 	c.mu.Lock()
 	for seq := range c.unackedTimes {
 		if seq <= info.AckFloor.Stream {
@@ -135,9 +110,6 @@ func (c *PullConsumer) computeOldestUnackedAge(info *jetstream.ConsumerInfo, ser
 		} else if info.Delivered.Last != nil && !info.Delivered.Last.IsZero() && serverNow.After(info.Delivered.Last.UTC()) {
 			age = serverNow.Sub(info.Delivered.Last.UTC())
 		}
-	}
-	if age < 0 {
-		return 0
 	}
 	return age
 }

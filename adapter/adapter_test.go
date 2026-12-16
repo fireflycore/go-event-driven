@@ -14,6 +14,7 @@ import (
 	"github.com/fireflycore/go-event-driven/natsjs"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
+	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-micro/app"
 	"github.com/fireflycore/go-micro/logger"
 	"github.com/fireflycore/go-micro/service"
@@ -24,6 +25,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestProducerIdentityFromAppConfig(t *testing.T) {
@@ -303,11 +306,39 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 	}
 }
 
+func TestReceiptErrorsUseServiceLogger(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	log := logger.NewServerLogger(zap.New(logger.NewContextOmittingCore(core)).With(zap.String("service", "app")))
+	sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
+	ctx := trace.ContextWithSpanContext(t.Context(), sc)
+	for _, tc := range []struct {
+		worker, stage string
+		level         zapcore.Level
+	}{
+		{"receipt_relay", "retry_scheduled", zap.WarnLevel},
+		{"receipt_receiver", "save", zap.ErrorLevel},
+	} {
+		report := receiptErrorHandler(log, tc.worker)
+		report(ctx, receipt.Failure{Stage: tc.stage, EventId: "event-1", ReceiptId: "receipt-1", Err: errors.New("offline")})
+		entries := logs.TakeAll()
+		if len(entries) != 1 || entries[0].Level != tc.level {
+			t.Fatalf("unexpected %s logs: %+v", tc.worker, entries)
+		}
+		fields := entries[0].ContextMap()
+		if fields["service"] != "app" || fields["log_type"] != "server" ||
+			fields["trace_id"] != sc.TraceID().String() || fields["span_id"] != sc.SpanID().String() ||
+			fields["worker"] != tc.worker || fields["stage"] != tc.stage || fields["error"] != "offline" ||
+			fields["event_id"] != "event-1" || fields["receipt_id"] != "receipt-1" {
+			t.Fatalf("unexpected fields: %v", fields)
+		}
+	}
+}
+
 type fakeOutboxCounter struct {
 	counts map[outbox.Status]int64
 }
 
-func (f fakeOutboxCounter) CountByStatus(context.Context) (map[outbox.Status]int64, error) {
+func (f fakeOutboxCounter) CountByStatus(context.Context, ...outbox.Status) (map[outbox.Status]int64, error) {
 	return f.counts, nil
 }
 
@@ -315,7 +346,7 @@ type fakeInboxCounter struct {
 	counts map[inbox.Status]int64
 }
 
-func (f fakeInboxCounter) CountByStatus(context.Context) (map[inbox.Status]int64, error) {
+func (f fakeInboxCounter) CountByStatus(context.Context, ...inbox.Status) (map[inbox.Status]int64, error) {
 	return f.counts, nil
 }
 
@@ -393,7 +424,7 @@ func TestMetricsAndHooks(t *testing.T) {
 	}
 
 	// 触发三类 Hooks 计数器与日志桥接。
-	rh := NewRelayHooks(srvLog, m)
+	rh := m.RelayHooks()
 	rh.OnPublished(context.Background(), outbox.ClaimedRecord{
 		Id:        "evt-1",
 		EventType: "lhdht.user.disabled.v1",
@@ -403,7 +434,7 @@ func TestMetricsAndHooks(t *testing.T) {
 		EventType: "lhdht.user.disabled.v1",
 	}, errors.New("discard_new"))
 
-	ch := NewConsumerHooks(srvLog, m)
+	ch := m.ConsumerHooks()
 	ch.OnProcessed(context.Background(), &event.Envelope{
 		EventType:   "lhdht.user.disabled.v1",
 		SourceAppId: "lhdht_user",
@@ -413,7 +444,7 @@ func TestMetricsAndHooks(t *testing.T) {
 		Status:   quarantine.StatusQuarantined,
 	}, errors.New("poison"))
 
-	qh := NewQuarantineWorkerHooks(srvLog, m)
+	qh := m.QuarantineWorkerHooks()
 	qh.OnResolved(context.Background(), quarantine.Record{
 		Id:            "q-1",
 		ConsumerScope: "user.sync",

@@ -18,25 +18,19 @@ import (
 )
 
 func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
-	cfg := eventtest.LoadNATS(t, "publisher")
+	cfg := eventtest.LoadNATS(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	asyncErrs := make(chan error, 8)
-	cfg.Publisher.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	cfg.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		select {
 		case asyncErrs <- err:
 		default:
 		}
 	}
 
-	nc, js, err := natsjs.Connect(cfg.Publisher)
-	if err != nil {
-		t.Fatalf("connect remote NATS failed: %v", err)
-	}
-	t.Cleanup(func() {
-		nc.Close()
-	})
+	js := cfg.Clients(t, "publisher")["publisher"]
 
 	prefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
 	pub, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, prefix))

@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ type unsupportedDialector struct{ gorm.Dialector }
 
 func (unsupportedDialector) Name() string { return "mysql" }
 
-func TestApplicationRejectsUnsupportedStorageBeforeBrokerSetup(t *testing.T) {
+func TestApplicationRejectsUnsupportedStorage(t *testing.T) {
 	db, err := gorm.Open(unsupportedDialector{postgres.Open("host=localhost dbname=offline")}, &gorm.Config{
 		DisableAutomaticPing: true,
 	})
@@ -42,18 +43,18 @@ func TestApplicationRejectsUnsupportedStorageBeforeBrokerSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := ApplicationConfig{
-		Enabled:   true,
-		URL:       "tls://broker.example:4222",
-		CertDir:   t.TempDir(),
 		Publisher: &PublishConfig{Stream: "EVENTS"},
 	}
 	identity := &app.Config{
 		Id:  "publisher",
 		Env: "test",
 	}
-	application, err := NewApplication(cfg, identity, manager, catalog, nil)
+	if _, err := NewApplication(cfg, identity, nil, nil, catalog, nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("missing transaction manager: %v", err)
+	}
+	application, err := NewApplication(cfg, identity, manager, nil, catalog, nil)
 	if application != nil || !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), "PostgreSQL") || !strings.Contains(err.Error(), "mysql") {
-		t.Fatalf("expected a storage configuration error before credential loading, got %v", err)
+		t.Fatalf("expected a storage configuration error at construction, got %v", err)
 	}
 }
 
@@ -120,7 +121,10 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 		}
 	}
 	for _, binding := range bindings {
-		if err := binding.Handler(context.Background(), &event.Envelope{
+		if binding.Handler != nil || binding.ResultHandler == nil {
+			t.Fatal("ordinary subscription must be normalized at registration")
+		}
+		if _, err := binding.ResultHandler(context.Background(), &event.Envelope{
 			EventType: binding.Subscription.EventType,
 		}); err != nil {
 			t.Fatal(err)
@@ -145,9 +149,6 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 		HomeRegion:   "cn-east-1",
 	}
 	valid := ApplicationConfig{
-		Enabled:    true,
-		URL:        "tls://remote.example:4222",
-		CertDir:    "certs",
 		HomeRegion: "cn-east-1",
 		Publisher:  &PublishConfig{Stream: "EVENTS"},
 		Subscriptions: map[string]SubscriptionConfig{
@@ -198,9 +199,6 @@ func TestApplicationRejectsAmbiguousRegistrationsAndBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := ApplicationConfig{
-		Enabled: true,
-		URL:     "tls://remote.example:4222",
-		CertDir: "certs",
 		Subscriptions: map[string]SubscriptionConfig{
 			"first": {
 				Stream:   "EVENTS",
@@ -217,9 +215,6 @@ func TestApplicationRejectsAmbiguousRegistrationsAndBindings(t *testing.T) {
 		ServiceAppId: "application",
 	}); err == nil {
 		t.Fatal("independent groups were allowed to compete for the same durable")
-	}
-	if err := validateCredentialRole("../../secret", "consumer"); err == nil {
-		t.Fatal("credential role escaped its configured directory")
 	}
 	second := config.Subscriptions["second"]
 	second.Consumer = "INDEPENDENT"
@@ -254,7 +249,6 @@ func TestApplicationFetchBatch(t *testing.T) {
 		{1, -1, ErrInvalidConfig},
 	} {
 		config := ApplicationConfig{
-			Enabled: true, URL: "tls://broker.example:4222", CertDir: "certs",
 			Subscriptions: map[string]SubscriptionConfig{
 				"orders": {Stream: "EVENTS", Consumer: "ORDERS", FetchBatch: tc.events},
 			},
@@ -379,11 +373,21 @@ func TestApplicationPublisherCannotPublishSubscribedOnlyEvent(t *testing.T) {
 	if probe.calls != 1 {
 		t.Fatalf("undeclared event reached persistent outbox: calls=%d", probe.calls)
 	}
-	disabled, err := NewApplication(ApplicationConfig{}, nil, nil, nil, nil)
-	if err != nil || !disabled.Ready() || disabled.Status().Enabled {
-		t.Fatal("disabled application must not require infrastructure", err)
+}
+
+func TestApplicationNATSRoles(t *testing.T) {
+	cfg := ApplicationConfig{
+		Publisher: &PublishConfig{Stream: "EVENTS"},
+		Subscriptions: map[string]SubscriptionConfig{
+			"first":  {Stream: "EVENTS", Consumer: "A"},
+			"second": {Stream: "EVENTS", Consumer: "B", Role: "audit"},
+		},
+		Receipt: &ReceiptConfig{
+			PublishStream: "RECEIPTS",
+			ReceiveStream: "RECEIPTS", ReceiveConsumer: "RESULTS", ReceiveRole: "results",
+		},
 	}
-	if err := disabled.Append(context.Background(), descriptor.EventType, nil); err == nil {
-		t.Fatal("disabled publisher accepted an event")
+	if got := cfg.NATSRoles(); !slices.Equal(got, []string{"audit", "consumer", "publisher", "results"}) {
+		t.Fatalf("unexpected role list: %v", got)
 	}
 }

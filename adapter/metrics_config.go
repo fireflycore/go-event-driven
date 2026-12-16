@@ -18,17 +18,17 @@ const (
 	defaultMetricsCollectTimeout  = 5 * time.Second
 )
 
-// OutboxStatusCounter 抽象只读 Outbox 状态统计能力（*outbox.PGQueue 直接实现）。
+// OutboxStatusCounter 抽象只读 Outbox 状态统计能力（*outbox.Queue 直接实现）。
 type OutboxStatusCounter interface {
-	CountByStatus(ctx context.Context) (map[outbox.Status]int64, error)
+	CountByStatus(ctx context.Context, statuses ...outbox.Status) (map[outbox.Status]int64, error)
 }
 
 // InboxStatusCounter 抽象只读 Inbox 状态统计能力。
 type InboxStatusCounter interface {
-	CountByStatus(ctx context.Context) (map[inbox.Status]int64, error)
+	CountByStatus(ctx context.Context, statuses ...inbox.Status) (map[inbox.Status]int64, error)
 }
 
-// QuarantineOpenCounter 抽象只读未解决隔离记录统计能力（*quarantine.PGStore 直接实现）。
+// QuarantineOpenCounter 抽象只读未解决隔离记录统计能力（*quarantine.Store 直接实现）。
 type QuarantineOpenCounter interface {
 	CountOpen(ctx context.Context) (int64, error)
 }
@@ -39,8 +39,9 @@ type ConsumerStatsInspector interface {
 }
 
 var (
-	_ OutboxStatusCounter    = (*outbox.PGQueue)(nil)
-	_ QuarantineOpenCounter  = (*quarantine.PGStore)(nil)
+	_ OutboxStatusCounter    = (*outbox.Queue)(nil)
+	_ InboxStatusCounter     = (*inbox.Store)(nil)
+	_ QuarantineOpenCounter  = (*quarantine.Store)(nil)
 	_ ConsumerStatsInspector = (*natsjs.PullConsumer)(nil)
 )
 
@@ -56,7 +57,7 @@ type MetricsSnapshot struct {
 	OutboxDead int64 `json:"outbox_dead_count"`
 	// InboxUnknown 为执行结果未明（UNKNOWN/UNCERTAIN）状态的 Inbox 记录数。
 	InboxUnknown int64 `json:"inbox_unknown_count"`
-	// Quarantine 为尚未解决的隔离记录总数。
+	// Quarantine 统计已隔离和正在重驱的记录，不含仍由消息系统重投的记录。
 	Quarantine int64 `json:"quarantine_open_count"`
 	// Consumers 按订阅组名汇总 NATS JetStream Consumer 滞后与待确认统计。
 	Consumers map[string]natsjs.ConsumerStats `json:"consumers,omitempty"`
@@ -70,7 +71,7 @@ type MetricsConfig struct {
 	CollectInterval time.Duration
 	// CollectTimeout 为单次指标采样的超时上限。
 	CollectTimeout time.Duration
-	// Logger 为采样失败时输出警告日志的记录器。
+	// Logger 供采样和各类事件回调共用，留空时不写日志。
 	Logger *logger.ServerLogger
 	// OutboxCounter 为 Outbox 状态只读计数器。
 	OutboxCounter OutboxStatusCounter

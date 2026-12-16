@@ -1,5 +1,17 @@
 # 更新记录
 
+## v0.0.9
+
+- 数据库、事务管理器和消息客户端在构造时校验。底层组件需要通过构造函数创建，调用时传入非空的 `context.Context`。
+- 消费失败和隔离回执复用已装配的订阅处理器。等待回执期间正常的空查询不再触发 GORM 的记录不存在日志。
+- 事件和回执日志统一使用服务传入的 `*logger.ServerLogger`。回执错误按处理阶段记录，已安排重试时记录警告。应用未注入日志时不向全局日志输出。
+- `NewApplication` 管理的消费 Span 覆盖业务事务、错误处理与消息确认。发布和消费 Span 均携带 `messaging.message.id`，消费失败日志可按 `event_id`、`consumer_scope` 和当前链路标识检索。
+- **应用装配接口变更**。使用 `adapter.NewApplication(bindings, appConfig, manager, clients, catalog, log, options...)`，其中 `clients` 为服务提供的 `natsx.Clients`。开关由服务处理，禁用事件时跳过构造。服务配置可以嵌入 `natsx.Config` 与 `adapter.ApplicationConfig` 以沿用原有 JSON 字段，见 [注入示例](README.md#注入-nats-连接)。
+- `natsx.New` 负责按角色建立连接，支持通过 `clients[role].Conn()` 复用原生 NATS 连接。事件组件装配失败、预检失败和正常退出都保留外部连接。原 `natsjs` 的连接与证书配置移至 `natsx`。
+- 存储入口改为 `outbox.NewQueue(manager)`、`quarantine.NewStore(manager)`、`inbox.NewStore(db)`、`receipt.NewOutboxQueue(db)` 和 `receipt.NewReceiverStore(db)`。使用服务的事务管理器或 `*gorm.DB`。当前表结构和部分领取语句仍要求 PostgreSQL。版本上限常量改为 `event.MaxSignedVersion`。
+- 发布详情查询移到 `outbox.Queue.GetByEventId`，执行、尝试和状态查询移到 `inbox.Store`。状态统计按需传入状态参数。回执中继依赖 `receipt.RelayQueue.ClaimBatch` 读取投递列，完整领取仍可用 `ClaimPending`。回执归集只依赖 `receipt.Writer.SaveReceived`。
+- 手动装配时通过 `Metrics.RelayHooks()`、`Metrics.ConsumerHooks()`、`Metrics.QuarantineWorkerHooks()` 获取回调，统一使用 `MetricsConfig.Logger`。
+
 ## v0.0.8
 
 - 订阅组和回执接收可分别设置 `fetch_batch`。设为 1 时收到单条消息即可处理，未配置时保留原有拉取批量。

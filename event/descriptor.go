@@ -38,7 +38,7 @@ type HandlerMode string
 const (
 	// HandlerModeTransactional 纯本地 DB 事务投影/状态更新模式。
 	HandlerModeTransactional HandlerMode = "TRANSACTIONAL"
-	// HandlerModeEffect 外部副作用（Redis/SMTP/HTTP/RPC）模式。
+	// HandlerModeEffect 预留给外部副作用，当前消费运行器不支持此模式。
 	HandlerModeEffect HandlerMode = "EFFECT"
 )
 

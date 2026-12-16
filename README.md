@@ -10,12 +10,13 @@ Firefly 内部事件总线 Go SDK，专注**事件发布 → 业务执行 → �
 - `event/`：不可变事件信封、Subject 规范、语义描述符（`SNAPSHOT` / `APPEND_FACT` / `DELTA` / `INVALIDATION`）、结构化执行结果与确定性拒绝（`HandlerResult` / `RejectionError`）。
 - `outbox/`：与业务共用 `gormx/tx` 根事务的发布记录与不可变内容摘要防冲突校验（`AppendWithId` / `GetByEventId`）。
 - `inbox/`：逻辑订阅执行记录、独立尝试记录（`AttemptTracker`）、`gormx/tx.InSavePoint` 确定拒绝隔离、同事务待发回执落盘与状态查询（`QueryExecutions` / `ListAttempts`）。
-- `receipt/`：独立控制通道（`rcpt.<env>.<source_service>`）待发回执中继（`RelayWorker`）与发布方幂等修订归集（`ReceiverWorker` / `PGReceiverStore`）。
+- `receipt/`：独立控制通道（`rcpt.<env>.<source_service>`）待发回执中继（`RelayWorker`）与发布方幂等修订归集（`ReceiverWorker` / `ReceiverStore`）。
 - `relay/`：事务外事件中继器，PubAck 丢失后以原 `event_id` 退避重试。
 - `consumer/`：共享进度拉取运行器、心跳续期、确认边界及隔离接管。
 - `reconcile/` 提供可选的完整快照对账和周期修复，复用业务本地事务。
 - `quarantine/`：毒消息与重试耗尽持久化隔离及受控重驱命令审计。
-- `natsjs/`：基于官方 `nats.go/jetstream` 的预建 Stream/Consumer 绑定核验与连接管理。
+- `natsx/` 在服务启动时按角色建立 NATS 连接，供普通 NATS 和 JetStream 使用方共享。
+- `natsjs/` 使用已注入的 JetStream 客户端核验预建的 Stream 和 Consumer，负责发布、拉取与确认。
 - `entity/`：7 张事件、执行、回执与隔离表的 GORM 实体及统一 `Models()` 注册入口，主键、索引、状态约束和审计外键由实体标签声明。
 - `adapter/` 提供应用注册与装配、`Publish` / `WaitReceipt` / `QueryPublication` / `QueryExecutions`、配置结构和[多实例示例](adapter/component_example_test.go)。
 
@@ -24,31 +25,88 @@ Firefly 内部事件总线 Go SDK，专注**事件发布 → 业务执行 → �
 在应用的数据层将事件实体与业务实体合并，一次注册到 gormx：
 
 ```go
-import eventEntity "github.com/fireflycore/go-event-driven/entity"
+import (
+    eventEntity "github.com/fireflycore/go-event-driven/entity"
+    "github.com/fireflycore/gormx"
+    "github.com/fireflycore/gormx/tx"
+)
 
 tables := append(businessModels, eventEntity.Models()...)
 postgresConfig.WithTables(tables)
 postgresConfig.DisableForeignKeyConstraintWhenMigrating = false
 postgresConfig.WithAutoMigrate(false)
-db, err := gormx.NewPostgres(postgresConfig)
+postgres, err := gormx.NewPostgres(postgresConfig)
+if err != nil {
+    return nil, err
+}
+txMgr, err := tx.NewManager(postgres.DB)
+if err != nil {
+    return nil, err
+}
 ```
+
+数据库的创建、配置和关闭由应用负责。将业务仓储使用的同一个 `*tx.Manager` 传给 `adapter.NewApplication` 即可。事件库通过 `manager.DB` 复用应用的 GORM 配置、日志和插件，通过 `manager.TxDB(txCtx)` 在当前事务内写入业务关联的事件记录。应用已通过 Wire 提供事务管理器时，直接注入已有实例。
 
 首次建表或结构调整由应用在受控初始化流程中开启 `WithAutoMigrate(true)`；普通启动关闭自动建表。`WithTables` 设置完整集合，多库实体应合并后调用一次。库本身不执行 SQL 迁移，不维护迁移版本表，也不提供表结构校验 API；`NewApplication` 不执行表结构门控。数据库约束在写入时生效。
 
+### 注入 NATS 连接
+
+服务在组合根管理开关和连接，事件库只接收已建立的客户端。已有的 `messaging/events` 配置可直接解码到下面的结构体，原来的 `enabled`、`url`、`cert_dir` 和事件绑定字段都保留在同一层。
+
 ```go
+type EventConfig struct {
+    // Enabled 控制服务是否装配事件组件。
+    Enabled bool `json:"enabled"`
+    // Config 保存 NATS 服务地址、证书目录等连接参数。
+    natsx.Config
+    // ApplicationConfig 只描述事件、订阅和回执绑定。
+    adapter.ApplicationConfig
+}
+
+// NewNATSClients 作为 Wire provider 返回清理函数。
+func NewNATSClients(cfg EventConfig) (natsx.Clients, func(), error) {
+    if !cfg.Enabled {
+        return nil, func() {}, nil
+    }
+    clients, err := natsx.New(&cfg.Config, cfg.NATSRoles()...)
+    if err != nil {
+        return nil, nil, err
+    }
+    return clients, clients.Close, nil
+}
+```
+
+上述服务只在启用事件时使用 NATS。如果还要提供其他 NATS 能力，服务可以合并所有使用方需要的角色，统一调用一次 `natsx.New`。每个角色只建立一条连接。默认发布和发送回执用 `publisher`，订阅和接收回执用 `consumer`。需要独立权限时，分别配置 `role`、`publish_role` 和 `receive_role`。
+
+`natsx.New` 使用双向 TLS，证书目录包含 `ca.pem` 和各角色的 `<role>.json`、`<role>.pem`、`<role>-key.pem`。通过 `clients[role].Conn()` 可直接使用原生 NATS 连接。服务已有 JetStream 客户端时，可直接传入 `natsx.Clients{"publisher": pubJS, "consumer": subJS}`。仅由连接所有者执行关闭。
+
+```go
+// 在事件 provider 中接收上述 clients 和服务已有的事务管理器。
+if !cfg.Enabled {
+    return nil, nil
+}
 catalog, err := adapter.RegisterEvents(
     adapter.DeclarePublish(orderCreatedDesc),
     adapter.SubscribeResult("dispatch", "fulfillment.dispatch", orderCreatedDesc, dispatchHandler),
     adapter.ObserveResults(func(ctx context.Context, r *receipt.Envelope) {
-        // 可选通知；通用回执归集已由框架持久化。
+        // 可选通知。回执已由框架持久化。
     }),
 )
-appEvents, err := adapter.NewApplication(cfg, appConfig, txMgr, catalog, serverLogger)
+if err != nil {
+    return nil, err
+}
+return adapter.NewApplication(cfg.ApplicationConfig, appConfig, txMgr, clients, catalog, serverLogger)
 ```
 
-配置经应用既有配置中心读取适配（建议 `group=messaging`、`key=events`）解码为 `adapter.ApplicationConfig` 后注入，核心包不直接调用 config RPC 或 Consul。
+`NewApplication` 成功后即可使用查询端口。它不读证书、不建立或关闭 NATS 连接。缺少必要的客户端时，构造返回 `adapter.ErrInvalidConfig`。服务的 Wire 入口返回清理函数，在 `main` 中装配成功后立即 `defer cleanup()`，保证各使用方退出后再释放连接。如果后续 provider 装配失败，Wire 也会调用已注册的清理函数。
 
-契约注册统一使用 `RegisterEvents`，发布声明使用 `DeclarePublish`；实际发布动作通过 `Application.Publish`。结构化回调在注册时一次装配 `WrapResultHandler`，其错误 Span 分类与事务执行结果一致。成功状态统一为 SUCCEEDED；`inbox_unknown_count` 同时统计 UNKNOWN 与 UNCERTAIN。
+### 服务日志与链路追踪
+
+构造 `adapter.NewApplication` 时传入服务已有的 `*logger.ServerLogger`。运行时、指标、事件中继、消费、回执和隔离恢复共用服务的 Zap 配置与输出。传入 `nil` 时，事件组件关闭日志输出，数据库日志仍由应用的 GORM 配置控制。
+
+消费端完成路由校验后，每次处理都开启独立的消费 Span，通过 Span Link 关联发布 Span。业务回调调用 `log.WithContextInfo(txCtx, ...)` 时传入收到的事务上下文，回滚后的消费失败日志会保留同一次处理的 `trace_id` 和 `span_id`。手动装配处理器时可使用 `WrapResultHandler`，通过 `NewApplication` 注册的处理器无需额外包装。
+
+从回执排查问题时，先按 `event_id` 查询消费和回执日志，再按 `messaging.message.id` 查找发布和消费 Span。回执中继和归集运行在独立的后台任务中，可通过 `receipt_id` 区分同一事件的多条回执。没有活动 Span 时，日志中省略链路字段。
 
 ## 等待指定订阅的回执
 
@@ -89,7 +147,7 @@ return nil
 
 A 调用 `WaitReceipt` 和 `QueryPublication` 读取自己的发布库。B 调用 `QueryExecutionAttempts` 读取自己的消费库。A 提交后，B 拒绝执行或 A 等待超时都不会自动撤销 A 的变更。[双库集成测试](adapter/receipt_integration_test.go)演示了两端如何独立装配。
 
-启用事件时，`NewApplication` 在读取 NATS 凭证、建立连接前检查 GORM 方言。传入非 PostgreSQL 连接会返回可用 `errors.Is(err, adapter.ErrInvalidConfig)` 识别的错误。事件协议不依赖数据库方言，但 [Inbox 领取](inbox/attempt.go)、[回执持久化](receipt/store.go)和[隔离命令](quarantine/command.go)使用 PostgreSQL 专用 SQL。MySQL 服务需要相应的本地存储实现。将业务表和事件表拆到两个库会失去本地事务的原子性。
+`NewApplication` 装配时通过 `entity.ValidateDialect` 检查 GORM 方言。传入非 PostgreSQL 连接会返回可用 `errors.Is(err, adapter.ErrInvalidConfig)` 识别的错误。事件协议不依赖数据库方言，但 [Outbox 领取](outbox/relay_queue.go)、[回执持久化](receipt/store.go)和[隔离命令](quarantine/command.go)使用 PostgreSQL 专用 SQL。MySQL 服务需要相应的本地存储实现。将业务表和事件表拆到两个库会失去本地事务的原子性。
 
 ## 消费失败后的主动对账
 
@@ -135,7 +193,7 @@ worker := reconcile.Worker{
     RunOnce:  repo.ReconcileBatch,
     OnError:  reportError,
 }
-appEvents, err := adapter.NewApplication(cfg, appConfig, manager, catalog, log,
+appEvents, err := adapter.NewApplication(cfg, appConfig, manager, clients, catalog, log,
     adapter.WithWorker("projection.reconcile", worker),
 )
 ```
@@ -154,7 +212,7 @@ appEvents, err := adapter.NewApplication(cfg, appConfig, manager, catalog, log,
 
 ## 在 go-layout 中按需接入
 
-模板默认从 `database/postgres` 读取 PostgreSQL 配置。普通服务可以只使用 `gormx/tx`。采用事件的服务在 `internal/conf` 额外读取 `messaging/events`，在 `internal/data` 一并注册业务表和事件表，并向仓储和 `NewApplication` 注入同一个 `*tx.Manager`。
+模板默认从 `database/postgres` 读取 PostgreSQL 配置。普通服务可以只使用 `gormx/tx`。采用事件的服务在 `internal/conf` 额外读取 `messaging/events`，在 `internal/data` 一并注册业务表和事件表，并向仓储和 `NewApplication` 注入同一个 `*tx.Manager`。NATS 连接由服务创建并作为 `natsx.Clients` 注入。
 
 ### 同一服务既发布又订阅
 
@@ -177,7 +235,7 @@ catalog, err := adapter.RegisterEvents(
 if err != nil {
     return nil, err
 }
-e.app, err = adapter.NewApplication(cfg, appConfig, manager, catalog, log)
+e.app, err = adapter.NewApplication(cfg, appConfig, manager, clients, catalog, log)
 if err != nil {
     return nil, err
 }
@@ -188,10 +246,10 @@ return e, nil
 
 ### 启动与退出
 
-1. 依赖事件的服务先检查 `appEvents.Status().Enabled`。禁用时 `Ready()` 也会返回真，单独检查就绪状态无法发现漏配。
+1. 服务在装配时处理 `enabled`。关闭事件时跳过构造和启动，管理端口报告事件未启用，依赖事件的写入接口须停止接单。
 2. 在 `cmd/server` 中用独立可取消的上下文启动阻塞的 `Application.Run`，同时监听其返回值、启动超时和进程退出信号。预检通过且 `Ready()` 为真后再调用 `SidecarAgent.Run`。Agent 会先启动注册流程，再异步执行 `Serve`。
 3. 运行中事件异常退出时取消服务运行上下文，向主流程返回事件错误。启动失败或提前退出也要释放已构造的资源。
-4. 正常退出时，先摘流，在 `internal/server` 的 `Shutdown` 中等 `grpcServer.Stop()` 收尾，再停止事件并等待 `Run` 返回，最后释放出站连接、数据库和遥测资源。这样在途 RPC 仍有机会收到回执。
+4. 正常退出时，先摘流，在 `internal/server` 的 `Shutdown` 中等 `grpcServer.Stop()` 收尾，再停止事件并等待 `Run` 返回，最后由各资源的所有者释放 NATS、出站连接、数据库和遥测资源。这样在途 RPC 仍有机会收到回执。
 
 ## 执行与回执边界
 
@@ -199,9 +257,31 @@ return e, nil
 
 `HandlerResult` 的空 Outcome / SUCCEEDED 表示成功；REJECTED 回滚保存点内业务及钩子后提交拒绝；RETRYABLE_ERROR / UNCERTAIN 回滚业务并保留对应尝试。QUARANTINED 由隔离层生成，业务直接返回该值或未知值会得到 ErrInvalidOutcome。
 
-组合根通过 `quarantine.WithTransactionManager(manager)` 共享本地事务所有者。隔离终态、执行结果和待发回执在同一根事务提交，回执落库失败时整笔隔离回滚，不能 Term。受控重驱复用原 event_id 和 consumer_scope，将持久化 result_revision 递增；迟到的旧修订不能覆盖新结果。隔离 API 的 OnQuarantined 回调在事务内执行，不能做网络 I/O。
+直接装配隔离存储时，调用 `quarantine.NewStore(manager)` 传入应用的事务管理器。隔离终态、执行结果和待发回执在同一根事务提交，回执落库失败时整笔隔离回滚，不能 Term。重驱复用原事件标识。已绑定的订阅沿用原职责，解码失败或未匹配订阅的消息可经审计指定目标订阅。每个订阅的结果修订独立递增，迟到的旧修订不能覆盖新结果。隔离 API 的 OnQuarantined 回调在事务内执行，不能做网络 I/O。
 
 事件中继使用 `natsjs.NewPublisher`；独立回执控制通道使用 `natsjs.NewReceiptPublisher`，校验 `rcpt.<env>.<source_service>`，仍要求稳定消息 ID、指定 Stream 与真实 PubAck。两类 Stream/Consumer 和运行凭证须预先配置。
+
+消费运行器只执行 `TRANSACTIONAL`。契约和表中的 `EFFECT` 字段为后续扩展保留。即使声明了恢复能力，当前 `consumer.NewRunner` 仍拒绝装配该模式。
+
+普通重试得到 `SUCCEEDED` 或 `REJECTED` 后，在保存点之外、同一根事务内将已有的 `RETRY_PENDING` 记录核销为 `RESOLVED`。回执写入失败会一起回滚。隔离回执只携带受控原因码，详细异常保留在消费方的 `last_error`。
+
+回执中继在发送前检查租约。剩余时间不足一次发送时，PostgreSQL 队列会尝试续租。过期或失去所有权的记录留给下一轮领取。发布成功而写回失败时，回执可能按原 `receipt_id` 再次投递。接收端只接受更高的结果修订，并保留首次接收时间。观察回调仅供通知，可靠查询以归集表为准。
+
+`RelayWorker.RunOnce` 返回领取数量和写回错误。投递失败且已安排重试时，服务日志记录一条警告。独立使用回执 Worker 时可设置 `OnError func(context.Context, receipt.Failure)`，获取处理阶段、可用的事件和回执标识以及错误。未设置回调时，Worker 不写日志。
+
+## 指标和历史记录保留
+
+`Application` 默认每 10 秒采集一次。Outbox 仅统计 `PENDING`、`SENDING`、`DEAD`，Inbox 仅统计 `UNKNOWN` 和 `UNCERTAIN`。`inbox_unknown_count` 汇总后两种状态。`outbox.Queue` 和 `inbox.Store` 的 `CountByStatus(ctx)` 统计全部状态，传入状态参数时仅统计指定状态。多实例共享库时，各实例采集的是同一组记录。监控看板按库和服务取单个实例的值或最大值，直接求和会重复计数。
+
+默认不开启自动清理。先确定消息可重放的最长期限、业务对账周期和审计要求，再按小批次归档或清理。仍允许无限期重放时，持续保留对应的幂等记录。
+
+| 记录 | 清理前提 |
+| --- | --- |
+| 发布 Outbox | 只清理已过保留期的 `SENT`，先确认对账和发布详情查询不再需要原始事件。`PurgeSentBefore` 按批执行。自行装配 Relay 时，同时设置正值的 `CleanupInterval` 和 `SentRetention` 才会定时清理。 |
+| 待发回执 | 仅归档已确认发送且超过排障窗口的 `SENT`。保留待发、在途和失败记录。 |
+| 已收回执 | 覆盖等待、重驱、对账和旧回执可能重投的期限。过早删除会丢失最高修订号。 |
+| Inbox 与执行尝试 | 保留 Inbox 终态用于重放去重。完成的尝试可按审计要求归档，仍可能重试的事件须保留最新尝试序号。 |
+| 隔离与命令审计 | 只处理超过重放和审计期限的 `RESOLVED` 记录，连同关联命令一起归档。清理时先处理引用隔离记录的命令。 |
 
 ## 验证命令
 

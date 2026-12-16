@@ -1,8 +1,6 @@
 package entity
 
-import (
-	"time"
-)
+import "time"
 
 // Outbox 声明 sys_outbox 的表结构、索引和约束。
 type Outbox struct {
@@ -48,4 +46,5 @@ type Outbox struct {
 	SentAt *time.Time `gorm:"column:sent_at;type:timestamptz;check:chk_sys_outbox_sent_timestamp,status <> 'SENT' OR sent_at IS NOT NULL;index:idx_sys_outbox_sent_cleanup,priority:1,where:status = 'SENT'"`
 }
 
+// TableName 返回待发事件的表名。
 func (Outbox) TableName() string { return "sys_outbox" }

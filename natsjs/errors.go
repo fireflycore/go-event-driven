@@ -3,7 +3,7 @@ package natsjs
 import "errors"
 
 var (
-	// ErrInvalidConfig 表示 NATS 客户端、TLS、凭证或 Publisher 绑定配置不完整或非法。
+	// ErrInvalidConfig 表示 JetStream 客户端、发布或消费绑定配置不完整或非法。
 	ErrInvalidConfig = errors.New("natsjs: invalid configuration")
 
 	// ErrStreamNotFound 表示目标预建 Stream 不存在；运行期 Worker 禁止自动创建 Stream。

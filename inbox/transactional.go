@@ -47,12 +47,9 @@ type TxExecutor interface {
 
 var _ TxExecutor = (*tx.Manager)(nil)
 
-// RequireNoTransaction 确保消费入口可以拥有物理提交边界。
+// RequireNoTransaction 在消费或等待回执前检查调用方上下文。executor 由组件构造时注入。
 // 除缺少事务外，跨库、过期等错误原样返回；不会丢弃调用方上下文或另开旁路事务。
 func RequireNoTransaction(ctx context.Context, executor TxExecutor) error {
-	if executor == nil {
-		return ErrNilTxExecutor
-	}
 	_, err := executor.TxDB(ctx)
 	if err == nil {
 		return ErrActiveTransaction
@@ -63,11 +60,24 @@ func RequireNoTransaction(ctx context.Context, executor TxExecutor) error {
 	return err
 }
 
-// TransactionalHandler 表示与 sys_inbox 在同一 PostgreSQL 根事务中提交的业务处理函数。
+// TransactionalHandler 表示与 sys_inbox 在同一根事务中提交的业务处理函数。
 type TransactionalHandler func(txCtx context.Context, env *event.Envelope) error
 
 // ResultHandler 表示返回结构化处理单元结果的事务型业务回调。
 type ResultHandler func(txCtx context.Context, env *event.Envelope) (event.HandlerResult, error)
+
+// WithResult 将普通事务回调适配为结构化回调，保留原始业务错误。
+func (h TransactionalHandler) WithResult() ResultHandler {
+	if h == nil {
+		return nil
+	}
+	return func(ctx context.Context, env *event.Envelope) (event.HandlerResult, error) {
+		if err := h(ctx, env); err != nil {
+			return event.HandlerResult{}, err
+		}
+		return event.HandlerResult{Outcome: event.OutcomeSucceeded}, nil
+	}
+}
 
 // ProcessResult 描述单条事件在事务型 Inbox 下的执行结果。
 type ProcessResult struct {
@@ -137,11 +147,11 @@ func WithLeaseDuration(d time.Duration) ProcessorOption {
 // - 正常成功在同事务落盘 SUCCEEDED + 待发回执，提交确认成功后才允许调用方 ACK；
 // - 提交结果未明通过 tx.IsCommitUncertain 暴露，不伪造业务失败。
 type TransactionalProcessor struct {
-	// txMgr 为共享同一 PostgreSQL 连接池的 gormx 本地事务执行器。
+	// txMgr 为共享同一数据库连接池的 gormx 本地事务执行器。
 	txMgr TxExecutor
 	// consumerScope 为当前逻辑订阅的稳定职责标识（subscription_id）。
 	consumerScope string
-	// now 为统一 UTC 时钟函数。
+	// now 为领取、尝试记录及最终回执提供同一时钟。
 	now func() time.Time
 	// receiptOpts 为同事务写入待发回执所需的运行身份配置。
 	receiptOpts ReceiptOptions
@@ -157,16 +167,13 @@ func NewTransactionalProcessor(
 	consumerScope string,
 	opts ...ProcessorOption,
 ) (*TransactionalProcessor, error) {
-	if txMgr == nil {
-		return nil, ErrNilTxExecutor
-	}
 	if strings.TrimSpace(consumerScope) == "" || strings.ContainsAny(consumerScope, " \t\r\n") {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidConsumerScope, consumerScope)
 	}
 	p := &TransactionalProcessor{
 		txMgr:         txMgr,
 		consumerScope: consumerScope,
-		now:           func() time.Time { return time.Now().UTC() },
+		now:           time.Now,
 		lease:         30 * time.Second,
 	}
 	for _, opt := range opts {
@@ -185,9 +192,6 @@ func NewTransactionalProcessor(
 
 // ConsumerScope 返回本处理器绑定的稳定逻辑业务职责 Id。
 func (p *TransactionalProcessor) ConsumerScope() string {
-	if p == nil {
-		return ""
-	}
 	return p.consumerScope
 }
 
@@ -197,25 +201,25 @@ func (p *TransactionalProcessor) Process(
 	env *event.Envelope,
 	handler TransactionalHandler,
 ) (ProcessResult, error) {
-	if handler == nil {
-		return ProcessResult{}, ErrNilHandler
-	}
-	return p.ProcessWithResult(ctx, env, func(txCtx context.Context, e *event.Envelope) (event.HandlerResult, error) {
-		if err := handler(txCtx, e); err != nil {
-			return event.HandlerResult{}, err
-		}
-		return event.HandlerResult{Outcome: event.OutcomeSucceeded}, nil
-	})
+	return p.ProcessWithResult(ctx, env, handler.WithResult())
 }
 
 // ProcessWithResult 先独立持久领取和尝试，再在同一业务根事务中提交效果、结果、尝试终态与回执。
 func (p *TransactionalProcessor) ProcessWithResult(ctx context.Context, env *event.Envelope, handler ResultHandler) (ProcessResult, error) {
-	return p.process(ctx, env, handler, false)
+	return p.process(ctx, env, handler, false, nil)
+}
+
+// ProcessRetryWithResult 在保存点结束后、业务根事务提交前核销先前的失败记录。
+// 成功和确定拒绝都会核销，暂态失败、回滚或隔离重驱不触发。
+func (p *TransactionalProcessor) ProcessRetryWithResult(ctx context.Context, env *event.Envelope, handler ResultHandler,
+	resolve func(context.Context, *gorm.DB, time.Time) error,
+) (ProcessResult, error) {
+	return p.process(ctx, env, handler, false, resolve)
 }
 
 // ProcessRedriveWithResult 仅供已通过隔离恢复入口校验的重驱使用；保留原身份并生成新的结果修订。
 func (p *TransactionalProcessor) ProcessRedriveWithResult(ctx context.Context, env *event.Envelope, handler ResultHandler) (ProcessResult, error) {
-	return p.process(ctx, env, handler, true)
+	return p.process(ctx, env, handler, true, nil)
 }
 
 func resultFromRecord(rec Record) ProcessResult {
@@ -237,13 +241,9 @@ func resultFromRecord(rec Record) ProcessResult {
 	}
 }
 
-func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelope, handler ResultHandler, redrive bool) (result ProcessResult, retErr error) {
-	if p == nil || p.txMgr == nil {
-		return result, ErrNilTxExecutor
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelope, handler ResultHandler,
+	redrive bool, resolve func(context.Context, *gorm.DB, time.Time) error,
+) (result ProcessResult, retErr error) {
 	if handler == nil {
 		return result, ErrNilHandler
 	}
@@ -330,8 +330,8 @@ func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelop
 			ClaimToken:     claim.Token,
 		}
 		res := db.Model(&Record{}).Where("consumer_scope = ? AND event_id = ? AND claim_token = ? AND status = ?",
-			p.consumerScope, env.EventId, claim.Token, string(StatusProcessing)).Updates(map[string]any{
-			"status":          string(status),
+			p.consumerScope, env.EventId, claim.Token, StatusProcessing).Updates(map[string]any{
+			"status":          status,
 			"result_revision": result.ResultRevision,
 			"result_code":     result.ResultCode,
 			"result_summary":  result.Summary,
@@ -349,6 +349,11 @@ func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelop
 		}
 		if err := finishAttemptInTx(db, claim, attemptStatus, result.Summary, now); err != nil {
 			return err
+		}
+		if resolve != nil {
+			if err := resolve(txCtx, db, now); err != nil {
+				return err
+			}
 		}
 		return p.appendReceiptInTx(txCtx, db, env, result, now)
 	})
@@ -379,20 +384,20 @@ func (p *TransactionalProcessor) RecordQuarantinedInTx(ctx context.Context, env 
 	}
 	result := resultFromRecord(*rec)
 	if rec.Status != StatusQuarantined {
-		summary := reasonCode
+		// 详细错误只留在本地。回执仅传递受控的隔离原因码。
+		detail := reasonCode
 		if cause != nil {
-			summary = cause.Error()
+			detail = cause.Error()
 		}
 		result = ProcessResult{
 			Outcome:        event.OutcomeQuarantined,
 			ResultRevision: rec.ResultRevision + 1,
 			ResultCode:     reasonCode,
-			Summary:        summary,
 			ClaimToken:     rec.ClaimToken + 1,
 		}
 		if err := db.Model(&Record{}).Where("consumer_scope = ? AND event_id = ?", p.consumerScope, env.EventId).
 			Updates(map[string]any{
-				"status":          string(StatusQuarantined),
+				"status":          StatusQuarantined,
 				"result_revision": result.ResultRevision,
 				"result_code":     result.ResultCode,
 				"result_summary":  result.Summary,
@@ -403,11 +408,13 @@ func (p *TransactionalProcessor) RecordQuarantinedInTx(ctx context.Context, env 
 				"processed_at":    now,
 				"updated_at":      now,
 				"locked_until":    nil,
-				"last_error":      summary,
+				"last_error":      detail,
 			}).Error; err != nil {
 			return err
 		}
 	}
+	// 兼容历史隔离记录，重发也不能把旧的内部异常带出服务。
+	result.Summary = ""
 	return p.appendReceiptInTx(ctx, db, env, result, now)
 }
 
@@ -452,11 +459,7 @@ func (p *TransactionalProcessor) appendReceiptInTx(
 	}
 	if p.receiptOpts.NotifyRelay != nil {
 		notify := p.receiptOpts.NotifyRelay
-		if err := p.txMgr.RegisterAfterCommit(txCtx, func(context.Context) {
-			notify()
-		}); err != nil {
-			return err
-		}
+		return p.txMgr.RegisterAfterCommit(txCtx, func(context.Context) { notify() })
 	}
 	return nil
 }

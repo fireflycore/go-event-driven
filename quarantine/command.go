@@ -2,308 +2,155 @@ package quarantine
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-// RedriveRequest 描述受控重驱命令输入（必须携带命令幂等键、预期 token、可信操作者与原因）。
+// RedriveRequest 请求按原始事件重新执行一次已隔离的消息。
 type RedriveRequest struct {
 	// TargetConsumerScope 显式指定已补齐 Handler 的目标职责；空值沿用原职责。
-	TargetConsumerScope   string
-	QuarantineId          string
+	TargetConsumerScope string
+	// QuarantineId 是需要处置的隔离记录主键。
+	QuarantineId string
+	// CommandIdempotencyKey 标识一次处置请求，重试时沿用相同的键与参数。
 	CommandIdempotencyKey string
-	ExpectedClaimToken    int64
-	ActorUserId           string
-	Reason                string
+	// ExpectedClaimToken 是操作前读取的领取令牌，防止覆盖其他实例的新进度。
+	ExpectedClaimToken int64
+	// ActorUserId 是发起处置的已认证操作者。
+	ActorUserId string
+	// Reason 记录做出本次处置决定的原因，供后续审计。
+	Reason string
 }
 
-// AuditResolveRequest 描述明确人工审计处置终结隔离记录的受控命令输入。
+// AuditResolveRequest 请求在人工核实后直接结束隔离，不再执行业务。
 type AuditResolveRequest struct {
-	QuarantineId          string
+	// QuarantineId 是需要处置的隔离记录主键。
+	QuarantineId string
+	// CommandIdempotencyKey 标识一次处置请求，重试时沿用相同的键与参数。
 	CommandIdempotencyKey string
-	ExpectedClaimToken    int64
-	ActorUserId           string
-	Reason                string
+	// ExpectedClaimToken 是操作前读取的领取令牌，防止覆盖其他实例的新进度。
+	ExpectedClaimToken int64
+	// ActorUserId 是发起处置的已认证操作者。
+	ActorUserId string
+	// Reason 记录做出本次处置决定的原因，供后续审计。
+	Reason string
 }
 
-// RequestRedrive 执行受控重驱命令：
-// 校验命令幂等键、可信操作者与原因，在同事务中将 QUARANTINED CAS 推进为 RETRYING 并持久化审计命令。
-// 相同 command_idempotency_key 且参数一致时幂等返回原命令记录；参数冲突返回 ErrCommandConflict。
-func (s *PGStore) RequestRedrive(ctx context.Context, req RedriveRequest) (CommandRecord, error) {
-	return s.executeControlCommand(
-		ctx,
-		req.QuarantineId,
-		req.CommandIdempotencyKey,
-		CommandActionRedrive,
-		req.ExpectedClaimToken,
-		req.ActorUserId,
-		req.Reason,
-		req.TargetConsumerScope,
-	)
+// RequestRedrive 在同一事务内将记录从 QUARANTINED 改为 RETRYING 并写入重驱命令。
+// 重复请求返回原命令，幂等键对应的参数不一致时返回 ErrCommandConflict。
+func (s *Store) RequestRedrive(ctx context.Context, req RedriveRequest) (CommandRecord, error) {
+	return s.executeControlCommand(ctx, CommandRecord{
+		Action:                CommandActionRedrive,
+		QuarantineId:          req.QuarantineId,
+		CommandIdempotencyKey: req.CommandIdempotencyKey,
+		ExpectedClaimToken:    req.ExpectedClaimToken,
+		ActorUserId:           req.ActorUserId,
+		Reason:                req.Reason,
+		TargetConsumerScope:   req.TargetConsumerScope,
+	})
 }
 
-// MarkResolvedByAudit 执行受控人工审计处置命令：
-// 在同事务中将 QUARANTINED CAS 置为 RESOLVED 并写入不可变 MARK_RESOLVED 审计命令。
-func (s *PGStore) MarkResolvedByAudit(ctx context.Context, req AuditResolveRequest) (CommandRecord, error) {
-	return s.executeControlCommand(
-		ctx,
-		req.QuarantineId,
-		req.CommandIdempotencyKey,
-		CommandActionMarkResolved,
-		req.ExpectedClaimToken,
-		req.ActorUserId,
-		req.Reason,
-		"",
-	)
+// MarkResolvedByAudit 在同一事务中标记已解决并写入处置命令。
+func (s *Store) MarkResolvedByAudit(ctx context.Context, req AuditResolveRequest) (CommandRecord, error) {
+	return s.executeControlCommand(ctx, CommandRecord{
+		Action:                CommandActionMarkResolved,
+		QuarantineId:          req.QuarantineId,
+		CommandIdempotencyKey: req.CommandIdempotencyKey,
+		ExpectedClaimToken:    req.ExpectedClaimToken,
+		ActorUserId:           req.ActorUserId,
+		Reason:                req.Reason,
+	})
 }
 
-func (s *PGStore) executeControlCommand(
-	ctx context.Context,
-	quarantineId string,
-	idempotencyKey string,
-	action CommandAction,
-	expectedClaimToken int64,
-	actorUserId string,
-	reason string,
-	targetConsumerScope string,
-) (CommandRecord, error) {
-	if s == nil || s.db == nil {
-		return CommandRecord{}, ErrNilSQLDB
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if strings.TrimSpace(quarantineId) == "" ||
-		strings.TrimSpace(idempotencyKey) == "" ||
-		strings.TrimSpace(actorUserId) == "" ||
-		strings.TrimSpace(reason) == "" ||
-		expectedClaimToken < 0 {
+func (s *Store) executeControlCommand(ctx context.Context, cmd CommandRecord) (CommandRecord, error) {
+	if strings.TrimSpace(cmd.QuarantineId) == "" || strings.TrimSpace(cmd.CommandIdempotencyKey) == "" ||
+		strings.TrimSpace(cmd.ActorUserId) == "" || strings.TrimSpace(cmd.Reason) == "" || cmd.ExpectedClaimToken < 0 {
 		return CommandRecord{}, fmt.Errorf("%w: quarantine_id, command_idempotency_key, actor_user_id, reason and expected_claim_token>=0 are required", ErrInvalidInput)
 	}
-
-	now := s.now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return CommandRecord{}, fmt.Errorf("quarantine: begin control command tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	// 同名命令串行化，避免并发重试在首个命令提交前误报 CAS 冲突。
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "event-quarantine-command:"+idempotencyKey); err != nil {
-		return CommandRecord{}, fmt.Errorf("quarantine: lock command key: %w", err)
-	}
-	var intakeScope, reasonCode string
-	if err := tx.QueryRowContext(ctx, `SELECT consumer_scope, reason_code FROM sys_event_quarantine WHERE id = $1 FOR UPDATE`, quarantineId).Scan(&intakeScope, &reasonCode); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return CommandRecord{}, ErrNotFound
+	err := s.manager.InRootTx(ctx, func(txCtx context.Context) error {
+		db, err := s.manager.TxDB(txCtx)
+		if err != nil {
+			return err
 		}
-		return CommandRecord{}, fmt.Errorf("quarantine: lock command target: %w", err)
-	}
-	if targetConsumerScope == "" {
-		targetConsumerScope = intakeScope
-	}
-	if strings.TrimSpace(targetConsumerScope) == "" || strings.ContainsAny(targetConsumerScope, " \t\r\n") {
-		return CommandRecord{}, fmt.Errorf("%w: invalid target_consumer_scope", ErrInvalidInput)
-	}
-	// 仅尚未找到业务路由的接收隔离可映射到新职责；已确定职责的业务失败不能换 scope 绕过去重。
-	if targetConsumerScope != intakeScope && reasonCode != "UNBOUND_EVENT" && reasonCode != "DECODE_ERROR" {
-		return CommandRecord{}, fmt.Errorf("%w: cannot change an established consumer_scope", ErrInvalidInput)
-	}
 
-	// 1. 幂等键检查：先查是否已有同名命令。
-	existing, found, err := findCommandByKeyTx(ctx, tx, idempotencyKey)
+		// 同一幂等键可能指向不同隔离记录，先串行化命令，再锁定目标。
+		if err := db.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "event-quarantine-command:"+cmd.CommandIdempotencyKey).Error; err != nil {
+			return fmt.Errorf("quarantine: lock command key: %w", err)
+		}
+		var target Record
+		err = db.Select("consumer_scope", "reason_code").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", cmd.QuarantineId).Take(&target).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("quarantine: lock command target: %w", err)
+		}
+		if cmd.TargetConsumerScope == "" {
+			cmd.TargetConsumerScope = target.ConsumerScope
+		}
+		if strings.ContainsAny(cmd.TargetConsumerScope, " \t\r\n") {
+			return fmt.Errorf("%w: invalid target_consumer_scope", ErrInvalidInput)
+		}
+		if cmd.TargetConsumerScope != target.ConsumerScope && target.ReasonCode != "UNBOUND_EVENT" && target.ReasonCode != "DECODE_ERROR" {
+			return fmt.Errorf("%w: cannot change an established consumer_scope", ErrInvalidInput)
+		}
+		var prior CommandRecord
+		existing := db.Where("command_idempotency_key = ?", cmd.CommandIdempotencyKey).Limit(1).Find(&prior)
+		if existing.Error != nil {
+			return existing.Error
+		}
+		if existing.RowsAffected > 0 {
+			if prior.QuarantineId != cmd.QuarantineId || prior.Action != cmd.Action ||
+				prior.ActorUserId != cmd.ActorUserId || prior.Reason != cmd.Reason ||
+				prior.ExpectedClaimToken != cmd.ExpectedClaimToken || prior.TargetConsumerScope != cmd.TargetConsumerScope {
+				return fmt.Errorf("%w: key=%q", ErrCommandConflict, cmd.CommandIdempotencyKey)
+			}
+			cmd = prior
+			return nil
+		}
+
+		cmd.Id, err = event.NewEventId()
+		if err != nil {
+			return err
+		}
+		now := s.now().UTC()
+		cmd.CreatedAt = now
+		cmd.ExpectedStatus = StatusQuarantined
+		changes := map[string]any{
+			"locked_until":    nil,
+			"last_command_id": cmd.Id,
+			"updated_at":      now,
+		}
+		if cmd.Action == CommandActionRedrive {
+			cmd.ExecutionStatus = CommandExecutionAccepted
+			changes["status"] = StatusRetrying
+			changes["target_consumer_scope"] = cmd.TargetConsumerScope
+			changes["next_retry_at"] = now
+		} else {
+			cmd.ExecutionStatus = CommandExecutionSucceeded
+			cmd.CompletedAt = &now
+			changes["status"] = StatusResolved
+			changes["resolved_at"] = now
+			changes["next_retry_at"] = nil
+		}
+		update := db.Model(&Record{}).Where("id = ? AND status = ? AND claim_token = ?",
+			cmd.QuarantineId, cmd.ExpectedStatus, cmd.ExpectedClaimToken).Updates(changes)
+		if update.Error != nil {
+			return update.Error
+		}
+		if update.RowsAffected != 1 {
+			return fmt.Errorf("%w: quarantine_id=%s claim_token=%d", ErrCommandCASConflict, cmd.QuarantineId, cmd.ExpectedClaimToken)
+		}
+		return db.Create(&cmd).Error
+	})
 	if err != nil {
 		return CommandRecord{}, err
 	}
-	if found {
-		if existing.QuarantineId != quarantineId ||
-			existing.Action != action ||
-			existing.ActorUserId != actorUserId ||
-			existing.Reason != reason ||
-			existing.ExpectedClaimToken != expectedClaimToken ||
-			existing.TargetConsumerScope != targetConsumerScope {
-			return CommandRecord{}, fmt.Errorf("%w: key=%q already used for quarantine_id=%s action=%s",
-				ErrCommandConflict, idempotencyKey, existing.QuarantineId, existing.Action)
-		}
-		if err := tx.Commit(); err != nil {
-			return CommandRecord{}, fmt.Errorf("quarantine: commit idempotent command lookup: %w", err)
-		}
-		return existing, nil
-	}
-
-	// 2. 核验目标隔离记录存在并执行状态/token CAS。
-	cmdId, err := event.NewEventId()
-	if err != nil {
-		return CommandRecord{}, err
-	}
-
-	var res sql.Result
-	var execStatus CommandExecutionStatus
-	var completedAt *time.Time
-	if action == CommandActionRedrive {
-		execStatus = CommandExecutionAccepted
-		res, err = tx.ExecContext(ctx, `
-			UPDATE sys_event_quarantine
-			SET status = 'RETRYING',
-			    target_consumer_scope = $5,
-			    next_retry_at = $1,
-			    locked_until = NULL,
-			    last_command_id = $2,
-			    updated_at = $1
-			WHERE id = $3
-			  AND status = 'QUARANTINED'
-			  AND claim_token = $4`,
-			now,
-			cmdId,
-			quarantineId,
-			expectedClaimToken,
-			targetConsumerScope,
-		)
-	} else {
-		execStatus = CommandExecutionSucceeded
-		t := now
-		completedAt = &t
-		res, err = tx.ExecContext(ctx, `
-			UPDATE sys_event_quarantine
-			SET status = 'RESOLVED',
-			    resolved_at = $1,
-			    next_retry_at = NULL,
-			    locked_until = NULL,
-			    last_command_id = $2,
-			    updated_at = $1
-			WHERE id = $3
-			  AND status = 'QUARANTINED'
-			  AND claim_token = $4`,
-			now,
-			cmdId,
-			quarantineId,
-			expectedClaimToken,
-		)
-	}
-	if err != nil {
-		return CommandRecord{}, fmt.Errorf("quarantine: apply control command CAS: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return CommandRecord{}, fmt.Errorf("quarantine: control command rows affected: %w", err)
-	}
-	if affected == 0 {
-		var exists bool
-		_ = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sys_event_quarantine WHERE id = $1)`, quarantineId).Scan(&exists)
-		if !exists {
-			return CommandRecord{}, ErrNotFound
-		}
-		return CommandRecord{}, fmt.Errorf("%w: quarantine_id=%s expected status=QUARANTINED claim_token=%d",
-			ErrCommandCASConflict, quarantineId, expectedClaimToken)
-	}
-
-	// 3. 同事务写入不可变审计命令记录。
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO sys_event_quarantine_command (
-			id,
-			quarantine_id,
-			command_idempotency_key,
-			action,
-			expected_status,
-			expected_claim_token,
-			actor_user_id,
-			reason,
-			execution_status,
-			execution_detail,
-			created_at,
-			completed_at,
-			target_consumer_scope
-		) VALUES ($1,$2,$3,$4,'QUARANTINED',$5,$6,$7,$8,'',$9,$10,$11)`,
-		cmdId,
-		quarantineId,
-		idempotencyKey,
-		string(action),
-		expectedClaimToken,
-		actorUserId,
-		reason,
-		string(execStatus),
-		now,
-		completedAt,
-		targetConsumerScope,
-	); err != nil {
-		return CommandRecord{}, fmt.Errorf("quarantine: insert command audit: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return CommandRecord{}, fmt.Errorf("quarantine: commit control command: %w", err)
-	}
-
-	return CommandRecord{
-		Id:                    cmdId,
-		QuarantineId:          quarantineId,
-		CommandIdempotencyKey: idempotencyKey,
-		TargetConsumerScope:   targetConsumerScope,
-		Action:                action,
-		ExpectedStatus:        StatusQuarantined,
-		ExpectedClaimToken:    expectedClaimToken,
-		ActorUserId:           actorUserId,
-		Reason:                reason,
-		ExecutionStatus:       execStatus,
-		CreatedAt:             now,
-		CompletedAt:           completedAt,
-	}, nil
-}
-
-func findCommandByKeyTx(ctx context.Context, tx *sql.Tx, key string) (CommandRecord, bool, error) {
-	var rec CommandRecord
-	var action, expStatus, execStatus string
-	var completedAt sql.NullTime
-	err := tx.QueryRowContext(ctx, `
-		SELECT id,
-		       quarantine_id,
-		       command_idempotency_key,
-		       action,
-		       expected_status,
-		       expected_claim_token,
-		       actor_user_id,
-		       reason,
-		       execution_status,
-		       execution_detail,
-		       created_at,
-		       completed_at,
-		       target_consumer_scope
-		FROM sys_event_quarantine_command
-		WHERE command_idempotency_key = $1`,
-		key,
-	).Scan(
-		&rec.Id,
-		&rec.QuarantineId,
-		&rec.CommandIdempotencyKey,
-		&action,
-		&expStatus,
-		&rec.ExpectedClaimToken,
-		&rec.ActorUserId,
-		&rec.Reason,
-		&execStatus,
-		&rec.ExecutionDetail,
-		&rec.CreatedAt,
-		&completedAt,
-		&rec.TargetConsumerScope,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CommandRecord{}, false, nil
-	}
-	if err != nil {
-		return CommandRecord{}, false, fmt.Errorf("quarantine: query command by key: %w", err)
-	}
-	rec.Action = CommandAction(action)
-	rec.ExpectedStatus = Status(expStatus)
-	rec.ExecutionStatus = CommandExecutionStatus(execStatus)
-	if completedAt.Valid {
-		t := completedAt.Time
-		rec.CompletedAt = &t
-	}
-	return rec, true, nil
+	return cmd, nil
 }

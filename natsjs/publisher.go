@@ -37,7 +37,7 @@ type PublisherConfig struct {
 	AllowedSubjectPrefix string
 }
 
-// DefaultPublisherConfig 返回推荐的 发布器配置（强制核验 LimitsPolicy + DiscardNew）。
+// DefaultPublisherConfig 默认要求目标流使用 LimitsPolicy 和 DiscardNew。
 func DefaultPublisherConfig(streamName string, allowedSubjectPrefix string) PublisherConfig {
 	return PublisherConfig{
 		StreamName:              streamName,
@@ -60,8 +60,11 @@ func (c PublisherConfig) Validate() error {
 // Publisher 是实现 relay.Publisher 的受控 NATS JetStream 发布适配器。
 // 发布强制携带 Nats-Msg-Id=EventId 与 Nats-Expected-Stream，并等待服务端 PubAck。
 type Publisher struct {
-	client          streamClient
-	cfg             PublisherConfig
+	// client 用于查询流配置并同步等待发布确认。
+	client streamClient
+	// cfg 限定发布目标和允许的主题前缀。
+	cfg PublisherConfig
+	// validateSubject 在构造时选定业务事件或回执的主题校验规则。
 	validateSubject func(string) error
 }
 
@@ -70,17 +73,11 @@ var _ relay.Publisher = (*Publisher)(nil)
 // NewPublisher 创建绑定既有 Stream 的 JetStream 发布器。
 // 构造时不自动创建或修改任何 NATS 对象。
 func NewPublisher(js jetstream.JetStream, cfg PublisherConfig) (*Publisher, error) {
-	if js == nil {
-		return nil, fmt.Errorf("%w: nil jetstream client", ErrInvalidConfig)
-	}
 	return newPublisherWithClient(js, cfg)
 }
 
 // NewReceiptPublisher 绑定独立控制主题，不放宽普通业务事件的七槽位校验。
 func NewReceiptPublisher(js jetstream.JetStream, cfg PublisherConfig) (*Publisher, error) {
-	if js == nil {
-		return nil, fmt.Errorf("%w: nil jetstream client", ErrInvalidConfig)
-	}
 	return newReceiptPublisherWithClient(js, cfg)
 }
 
@@ -116,13 +113,6 @@ func newPublisherWithClient(client streamClient, cfg PublisherConfig) (*Publishe
 // VerifyBinding 仅通过 $JS.API.STREAM.INFO.<stream> 核验目标 Stream 已存在且策略合规。
 // 运行期凭证无需 Create/Update/List 权限。
 func (p *Publisher) VerifyBinding(ctx context.Context) (*jetstream.StreamInfo, error) {
-	if p == nil || p.client == nil {
-		return nil, fmt.Errorf("%w: nil publisher", ErrInvalidConfig)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	stream, err := p.client.Stream(ctx, p.cfg.StreamName)
 	if err != nil {
 		return nil, classifyPublishError(err)
@@ -145,12 +135,6 @@ func (p *Publisher) VerifyBinding(ctx context.Context) (*jetstream.StreamInfo, e
 
 // Publish 将不可变 Outbox 消息发布至 NATS JetStream，等待持久化 PubAck 后返回 nil。
 func (p *Publisher) Publish(ctx context.Context, msg relay.Message) error {
-	if p == nil || p.client == nil {
-		return fmt.Errorf("%w: nil publisher", ErrInvalidConfig)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := event.ValidateEventId(msg.EventId); err != nil {
 		return err
 	}

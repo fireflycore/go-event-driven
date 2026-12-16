@@ -25,8 +25,11 @@ type Source interface {
 
 // DeliveryPolicy 是 Broker 已核验的实际投递约束，不能仅由订阅能力声明代替。
 type DeliveryPolicy struct {
-	AckWait         time.Duration
-	MaxAckPending   int
+	// AckWait 是服务端实际等待确认的时长，配置退避时使用首个间隔。
+	AckWait time.Duration
+	// MaxAckPending 是该消费组可同时持有的未确认消息上限。
+	MaxAckPending int
+	// MaxRequestBatch 是服务端允许一次拉取的最大批量。
 	MaxRequestBatch int
 }
 

@@ -552,7 +552,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		t.Fatalf("expected ErrInvalidAggregateVersion for version=0, got %v", err)
 	}
 
-	// 超出 PG BIGINT 上限（math.MaxInt64）必须拒绝，禁止静默溢出。
+	// 超出 int64 上限（math.MaxInt64）必须拒绝，禁止静默溢出。
 	if _, err := builder.Build("lhdht.user.disabled.v1", payloadMsg, event.BuildInput{
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{

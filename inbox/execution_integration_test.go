@@ -4,7 +4,6 @@ package inbox_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"runtime"
@@ -18,12 +17,10 @@ import (
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/gormx/tx"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
-func executionDatabase(t *testing.T) (*sql.DB, *tx.Manager) {
+func executionDatabase(t *testing.T) (*gorm.DB, *tx.Manager) {
 	t.Helper()
 	cfg := eventtest.LoadPostgres(t)
 	admin := eventtest.OpenPostgres(t, cfg, "")
@@ -37,11 +34,7 @@ func executionDatabase(t *testing.T) (*sql.DB, *tx.Manager) {
 		}
 	})
 	db := eventtest.OpenPostgres(t, cfg, schema)
-	eventtest.InitializeSchema(t, db)
-	orm, err := gorm.Open(postgres.New(postgres.Config{Conn: db}), &gorm.Config{Logger: gormlogger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
+	orm := eventtest.InitializeSchema(t, db)
 	manager, err := tx.NewManager(orm)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +42,16 @@ func executionDatabase(t *testing.T) (*sql.DB, *tx.Manager) {
 	if _, err := db.Exec(`CREATE TABLE it_execution_ledger (id TEXT PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
-	return db, manager
+	return orm, manager
+}
+
+func executionStore(t *testing.T, db *gorm.DB) *inbox.Store {
+	t.Helper()
+	store, err := inbox.NewStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
 
 func executionProcessor(t *testing.T, manager inbox.TxExecutor, scope, instance string) *inbox.TransactionalProcessor {
@@ -67,10 +69,10 @@ func executionProcessor(t *testing.T, manager inbox.TxExecutor, scope, instance 
 	return p
 }
 
-func tableCount(t *testing.T, db *sql.DB, table string) int {
+func tableCount(t *testing.T, db *gorm.DB, table string) int64 {
 	t.Helper()
-	var count int
-	if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil {
+	var count int64
+	if err := db.Table(table).Count(&count).Error; err != nil {
 		t.Fatal(err)
 	}
 	return count
@@ -78,6 +80,7 @@ func tableCount(t *testing.T, db *sql.DB, table string) int {
 
 func TestExecutionAttemptsRollbackResultsAndDuplicatesPostgres(t *testing.T) {
 	db, manager := executionDatabase(t)
+	store := executionStore(t, db)
 	p := executionProcessor(t, manager, "billing.charge", "instance-a")
 	env := sampleEnvelope(t)
 	ctx := context.Background()
@@ -115,7 +118,7 @@ func TestExecutionAttemptsRollbackResultsAndDuplicatesPostgres(t *testing.T) {
 	if err != nil || !duplicate.Duplicate || duplicate.ResultRevision != 1 {
 		t.Fatalf("duplicate: %+v %v", duplicate, err)
 	}
-	attempts, err := inbox.ListAttempts(ctx, db, "billing.charge", env.EventId)
+	attempts, err := store.ListAttempts(ctx, "billing.charge", env.EventId)
 	if err != nil || len(attempts) != 4 {
 		t.Fatalf("attempts=%+v err=%v", attempts, err)
 	}
@@ -136,10 +139,33 @@ func TestExecutionAttemptsRollbackResultsAndDuplicatesPostgres(t *testing.T) {
 	}
 }
 
+func TestExecutionQueryTimeRangePostgres(t *testing.T) {
+	db, manager := executionDatabase(t)
+	store := executionStore(t, db)
+	p := executionProcessor(t, manager, "billing.charge", "instance-a")
+	ctx := t.Context()
+	if _, err := p.Process(ctx, sampleEnvelope(t), func(context.Context, *event.Envelope) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	records, err := store.QueryExecutions(ctx, inbox.ExecutionFilter{SubscriptionId: "billing.charge", Statuses: []inbox.Status{inbox.StatusSucceeded, inbox.StatusRejected}})
+	if err != nil || len(records) != 1 {
+		t.Fatalf("executions: %+v %v", records, err)
+	}
+	at := records[0].UpdatedAt
+	before, err := store.QueryExecutions(ctx, inbox.ExecutionFilter{To: &at})
+	if err != nil || len(before) != 0 {
+		t.Fatalf("exclusive upper bound: %+v %v", before, err)
+	}
+	from, err := store.QueryExecutions(ctx, inbox.ExecutionFilter{From: &at})
+	if err != nil || len(from) != 1 {
+		t.Fatalf("inclusive lower bound: %+v %v", from, err)
+	}
+}
+
 func TestQuarantineReceiptAtomicityAndRedriveRevisionPostgres(t *testing.T) {
 	db, manager := executionDatabase(t)
 	p := executionProcessor(t, manager, "billing.charge", "instance-a")
-	q, err := quarantine.NewPGStore(db, quarantine.WithTransactionManager(manager))
+	q, err := quarantine.NewStore(manager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,41 +219,53 @@ func TestQuarantineReceiptAtomicityAndRedriveRevisionPostgres(t *testing.T) {
 	if err != nil || res.ResultRevision != 2 {
 		t.Fatalf("redrive: %+v %v", res, err)
 	}
-	rows, err := db.Query(`SELECT payload_bytes FROM sys_event_receipt_outbox ORDER BY result_revision DESC`)
+	queue, err := receipt.NewOutboxQueue(db)
 	if err != nil {
 		t.Fatal(err)
 	}
+	claimed, err := queue.ClaimPending(ctx, 2, time.Minute, time.Now().Add(time.Second))
+	if err != nil || len(claimed) != 2 {
+		t.Fatalf("claim receipts: %+v %v", claimed, err)
+	}
 	var receipts []*receipt.Envelope
-	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		e, err := receipt.UnmarshalEnvelope(raw)
+	for _, item := range claimed {
+		e, err := receipt.UnmarshalEnvelope(item.PayloadBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if item.EventId != env.EventId || item.SubscriptionId != "billing.charge" || item.ReceiptId != e.ReceiptId ||
+			item.Outcome != e.Outcome || item.ResultRevision != e.ResultRevision || item.ResultCode != e.ResultCode {
+			t.Fatalf("claim returned incomplete receipt: %+v", item)
+		}
 		receipts = append(receipts, e)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
+	// UPDATE RETURNING 不保证顺序。
+	if receipts[0].ResultRevision < receipts[1].ResultRevision {
+		receipts[0], receipts[1] = receipts[1], receipts[0]
 	}
-	rows.Close()
-	if len(receipts) != 2 || receipts[0].ResultRevision != 2 || receipts[1].Outcome != event.OutcomeQuarantined {
+	if receipts[0].ResultRevision != 2 || receipts[1].Outcome != event.OutcomeQuarantined {
 		t.Fatalf("receipts=%+v", receipts)
 	}
-	receiver, err := receipt.NewPGReceiverStore(db)
+	if receipts[1].ResultCode != "EXHAUSTED" || receipts[1].Summary != "" {
+		t.Fatalf("unexpected public quarantine result: %+v", receipts[1])
+	}
+	receiver, err := receipt.NewReceiverStore(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range receipts {
-		if _, err := receiver.SaveReceived(ctx, r, time.Now()); err != nil {
-			t.Fatal(err)
+	first := time.Now().UTC().Truncate(time.Second)
+	latest, original := receipts[0], receipts[1]
+	// 先按顺序收到隔离和重驱结果，再模拟重复投递和旧回执迟到。
+	for i, r := range []*receipt.Envelope{original, latest, latest, original} {
+		updated, err := receiver.SaveReceived(ctx, r, first.Add(time.Duration(i)*time.Second))
+		if err != nil || updated != (i < 2) {
+			t.Fatalf("delivery %d: updated=%t err=%v", i, updated, err)
 		}
 	}
 	received, err := receiver.ListByEventId(ctx, env.EventId)
-	if err != nil || len(received) != 1 || received[0].ResultRevision != 2 || received[0].Outcome != event.OutcomeSucceeded {
-		t.Fatalf("late old receipt replaced recovery: %+v %v", received, err)
+	if err != nil || len(received) != 1 || received[0].ResultRevision != 2 || received[0].Outcome != event.OutcomeSucceeded ||
+		received[0].ReceiptId != latest.ReceiptId || !received[0].ReceivedAt.Equal(first) || !received[0].UpdatedAt.Equal(first.Add(time.Second)) {
+		t.Fatalf("unexpected receipt after recovery: %+v %v", received, err)
 	}
 }
 
@@ -252,6 +290,7 @@ func (m *pausedRootManager) InRootTx(ctx context.Context, fn func(context.Contex
 
 func TestExecutionExpiredOwnerCannotCommitAfterTakeoverPostgres(t *testing.T) {
 	db, manager := executionDatabase(t)
+	store := executionStore(t, db)
 	paused := &pausedRootManager{
 		SavePointManage: manager,
 		entered:         make(chan struct{}),
@@ -272,7 +311,7 @@ func TestExecutionExpiredOwnerCannotCommitAfterTakeoverPostgres(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE sys_inbox SET locked_until=now()-interval '1 second' WHERE event_id=$1`, env.EventId); err != nil {
+	if err := db.WithContext(ctx).Exec(`UPDATE sys_inbox SET locked_until=now()-interval '1 second' WHERE event_id=?`, env.EventId).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := next.Process(ctx, env, func(txCtx context.Context, _ *event.Envelope) error {
@@ -293,7 +332,7 @@ func TestExecutionExpiredOwnerCannotCommitAfterTakeoverPostgres(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	records, err := inbox.QueryExecutions(ctx, db, inbox.ExecutionFilter{SubscriptionId: "billing.charge"})
+	records, err := store.QueryExecutions(ctx, inbox.ExecutionFilter{SubscriptionId: "billing.charge"})
 	if err != nil || len(records) != 1 || records[0].Status != inbox.StatusSucceeded || records[0].OwnerInstance != "new-instance" {
 		t.Fatalf("stale owner overwrote result: %+v %v", records, err)
 	}
@@ -304,6 +343,7 @@ func TestExecutionExpiredOwnerCannotCommitAfterTakeoverPostgres(t *testing.T) {
 
 func TestExecutionInterruptedHandlersLeaveDurableAttemptsPostgres(t *testing.T) {
 	db, manager := executionDatabase(t)
+	store := executionStore(t, db)
 	p := executionProcessor(t, manager, "billing.charge", "instance-interrupted")
 	for _, mode := range []string{"panic", "cancel", "goexit", "rejection"} {
 		t.Run(mode, func(t *testing.T) {
@@ -348,7 +388,7 @@ func TestExecutionInterruptedHandlersLeaveDurableAttemptsPostgres(t *testing.T) 
 			if panicked != (mode == "panic") || mode == "cancel" && !errors.Is(processErr, context.Canceled) {
 				t.Fatalf("unexpected interruption result: panic=%v err=%v", panicked, processErr)
 			}
-			attempts, err := inbox.ListAttempts(context.Background(), db, "billing.charge", env.EventId)
+			attempts, err := store.ListAttempts(context.Background(), "billing.charge", env.EventId)
 			want := inbox.AttemptStatusFailed
 			if mode == "goexit" {
 				want = inbox.AttemptStatusUncertain
@@ -386,6 +426,7 @@ func (m *confirmedCommitLostReply) InRootTx(ctx context.Context, fn func(context
 
 func TestExecutionCommitUncertainPreservesCommittedSuccessPostgres(t *testing.T) {
 	db, manager := executionDatabase(t)
+	store := executionStore(t, db)
 	observed := &confirmedCommitLostReply{SavePointManage: manager}
 	p := executionProcessor(t, observed, "billing.charge", "instance-a")
 	env := sampleEnvelope(t)
@@ -399,7 +440,7 @@ func TestExecutionCommitUncertainPreservesCommittedSuccessPostgres(t *testing.T)
 	if !tx.IsCommitUncertain(err) {
 		t.Fatalf("expected uncertain observation: %v", err)
 	}
-	attempts, err := inbox.ListAttempts(context.Background(), db, "billing.charge", env.EventId)
+	attempts, err := store.ListAttempts(context.Background(), "billing.charge", env.EventId)
 	if err != nil || len(attempts) != 1 || attempts[0].Status != inbox.AttemptStatusSucceeded {
 		t.Fatalf("uncertain observer overwrote committed attempt: %+v %v", attempts, err)
 	}
@@ -412,5 +453,49 @@ func TestExecutionCommitUncertainPreservesCommittedSuccessPostgres(t *testing.T)
 	}
 	if tableCount(t, db, "it_execution_ledger") != 1 || tableCount(t, db, receipt.OutboxTableName) != 1 {
 		t.Fatal("lost commit response duplicated business or receipt")
+	}
+}
+
+func TestReceiptLeaseTakeoverPostgres(t *testing.T) {
+	db, manager := executionDatabase(t)
+	ctx := t.Context()
+	p := executionProcessor(t, manager, "billing.charge", "instance-a")
+	if _, err := p.Process(ctx, sampleEnvelope(t), func(context.Context, *event.Envelope) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	queue, err := receipt.NewOutboxQueue(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(time.Second).Truncate(time.Microsecond)
+	const lease = time.Minute
+	items, err := queue.ClaimPending(ctx, 1, lease, now)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("claim: %+v %v", items, err)
+	}
+	first := items[0]
+	if first.Status != receipt.OutboxStatusSending || first.LockedUntil == nil || *first.LockedUntil != now.Add(lease) {
+		t.Fatalf("missing initial lease: %+v", first)
+	}
+	renew := now.Add(lease / 2)
+	until := renew.Add(lease)
+	if ok, err := queue.RenewLease(ctx, first.ReceiptId, first.ClaimToken, renew, until); err != nil || !ok {
+		t.Fatalf("renew: owned=%t err=%v", ok, err)
+	}
+	if items, err := queue.ClaimPending(ctx, 1, lease, now.Add(lease)); err != nil || len(items) != 0 {
+		t.Fatalf("took over a renewed lease: %+v %v", items, err)
+	}
+	items, err = queue.ClaimPending(ctx, 1, lease, until)
+	if err != nil || len(items) != 1 || items[0].ClaimToken != first.ClaimToken+1 {
+		t.Fatalf("takeover: %+v %v", items, err)
+	}
+	if ok, err := queue.MarkRetry(ctx, first.ReceiptId, first.ClaimToken, until, "old"); err != nil || ok {
+		t.Fatalf("stale retry: owned=%t err=%v", ok, err)
+	}
+	if ok, err := queue.MarkSent(ctx, first.ReceiptId, first.ClaimToken, until); err != nil || ok {
+		t.Fatalf("stale sent: owned=%t err=%v", ok, err)
+	}
+	if ok, err := queue.MarkSent(ctx, first.ReceiptId, items[0].ClaimToken, until); err != nil || !ok {
+		t.Fatalf("new owner: owned=%t err=%v", ok, err)
 	}
 }

@@ -24,14 +24,14 @@ type Runner struct {
 	routes map[string]*compiledRoute
 	// hooks 为消费管线各阶段的可观测回调集合。
 	hooks Hooks
-	// now 为统一 UTC 时钟函数。
+	// now 为消费尝试与失败退避提供同一时钟。
 	now func() time.Time
 	// quarantineStore 为坏消息与重试耗尽消息的持久化隔离存储。
 	quarantineStore quarantine.IntakeStore
 	// quarantineCfg 为隔离策略与重试预算配置。
 	quarantineCfg QuarantineConfig
-	// quarantineSet 标记是否启用了持久化隔离能力。
-	quarantineSet bool
+	// intake 处理尚未匹配到业务订阅的隔离结果，使用接收组的默认职责。
+	intake *inbox.TransactionalProcessor
 	// receiptOpts 为同事务写入业务回执的运行身份配置。
 	receiptOpts inbox.ReceiptOptions
 }
@@ -68,17 +68,24 @@ func NewRunner(
 		txMgr:  txMgr,
 		cfg:    cfg,
 		routes: make(map[string]*compiledRoute, len(bindings)),
-		now: func() time.Time {
-			return time.Now().UTC()
-		},
+		now:    time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(r)
 		}
 	}
-	if r.quarantineSet {
+	processorOpts := []inbox.ProcessorOption{
+		inbox.WithProcessorClock(r.now),
+		inbox.WithReceiptOptions(r.receiptOpts),
+	}
+	if r.quarantineStore != nil {
 		if err := r.quarantineCfg.Validate(); err != nil {
+			return nil, err
+		}
+		var err error
+		r.intake, err = inbox.NewTransactionalProcessor(txMgr, r.quarantineCfg.DefaultScope, processorOpts...)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -88,14 +95,8 @@ func NewRunner(
 		if err != nil {
 			return nil, err
 		}
-		switch desc.Semantics {
-		case event.SemanticsSnapshot, event.SemanticsAppendFact, event.SemanticsDelta, event.SemanticsInvalidation:
-		default:
-			return nil, fmt.Errorf("%w: semantics %q is not enabled in this runner",
-				ErrHandlerModeNotEnabled, desc.Semantics)
-		}
 		if b.Subscription.HandlerMode != event.HandlerModeTransactional {
-			return nil, fmt.Errorf("%w: handler_mode %q is not yet wired with EffectRecoveryWorker in this runner",
+			return nil, fmt.Errorf("%w: runner only supports TRANSACTIONAL, got %q",
 				ErrHandlerModeNotEnabled, b.Subscription.HandlerMode)
 		}
 		if err := event.ValidateRouteSlot("allowed_env", b.AllowedEnv); err != nil {
@@ -109,21 +110,15 @@ func NewRunner(
 			return nil, fmt.Errorf("%w: %q", ErrDuplicateBinding, desc.EventType)
 		}
 
-		procOpts := []inbox.ProcessorOption{inbox.WithProcessorClock(r.now)}
-		procOpts = append(procOpts, inbox.WithReceiptOptions(r.receiptOpts))
-		proc, err := inbox.NewTransactionalProcessor(
-			txMgr,
-			b.Subscription.ConsumerScope,
-			procOpts...,
-		)
+		proc, err := inbox.NewTransactionalProcessor(txMgr, b.Subscription.ConsumerScope, processorOpts...)
 		if err != nil {
 			return nil, err
 		}
 		r.routes[desc.EventType] = &compiledRoute{
-			desc:      desc,
-			binding:   b,
-			handler:   resolvedHandler,
-			processor: proc,
+			desc:       desc,
+			allowedEnv: b.AllowedEnv,
+			handler:    resolvedHandler,
+			processor:  proc,
 		}
 	}
 
@@ -133,9 +128,6 @@ func NewRunner(
 // Run 持续拉取并处理消息直到 ctx 取消。
 // 取消后不再拉取新批次，已进入处理的单条消息在 GracePeriod 内完成事务与 ACK。
 func (r *Runner) Run(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := inbox.RequireNoTransaction(ctx, r.txMgr); err != nil {
 		return err
 	}
@@ -158,9 +150,6 @@ func (r *Runner) Run(ctx context.Context) error {
 
 // ProcessOnce 拉取一批消息并逐条处理，返回拉取到的消息数量。
 func (r *Runner) ProcessOnce(ctx context.Context) (int, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}

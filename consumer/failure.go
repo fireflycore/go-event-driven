@@ -10,42 +10,44 @@ import (
 	"github.com/fireflycore/go-event-driven/quarantine"
 )
 
-func (r *Runner) defaultQuarantineScope() string {
-	if r.quarantineSet {
-		return r.quarantineCfg.DefaultScope
+// 无法解码的消息仅凭原始投递位置隔离。存在有效信封时，结果与回执随隔离事务一起提交。
+func failureInput(d Delivery, processor *inbox.TransactionalProcessor, env *event.Envelope, reason string, cause error) quarantine.FailureInput {
+	in := quarantine.FailureInput{
+		ConsumerScope: processor.ConsumerScope(),
+		OriginRef:     d.OriginRef(),
+		Subject:       d.Subject(),
+		RawPayload:    d.Data(),
+		ReasonCode:    reason,
+		LastError:     cause.Error(),
 	}
-	return ""
+	if env != nil {
+		in.EventId = env.EventId
+		in.SafeHeaders = env.Extensions
+		in.OnQuarantined = func(txCtx context.Context) error {
+			return processor.RecordQuarantinedInTx(txCtx, env, reason, cause)
+		}
+	}
+	return in
 }
 
 func (r *Runner) handlePoisonMessage(
 	ctx context.Context,
 	d Delivery,
-	scope string,
+	processor *inbox.TransactionalProcessor,
 	env *event.Envelope,
-	eventId string,
-	headers map[string]string,
 	reasonCode string,
 	cause error,
 ) {
-	if !r.quarantineSet {
+	if r.quarantineStore == nil {
 		r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
 		return
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.GracePeriod)
-	decision, err := r.quarantineStore.QuarantineImmediately(writeCtx, quarantine.FailureInput{
-		ConsumerScope: scope,
-		EventId:       eventId,
-		OriginRef:     d.OriginRef(),
-		Subject:       d.Subject(),
-		RawPayload:    d.Data(),
-		SafeHeaders:   headers,
-		ReasonCode:    reasonCode,
-		LastError:     cause.Error(),
-		OnQuarantined: r.quarantineResultWriter(scope, env, reasonCode, cause),
-	})
+	in := failureInput(d, processor, env, reasonCode, cause)
+	decision, err := r.quarantineStore.QuarantineImmediately(writeCtx, in)
 	cancel()
 	if err != nil {
-		// 铁律：隔离持久化失败绝不 Term/ACK！
+		// 隔离未提交，保留消息供后续重投。
 		r.reportFailure(ctx, d, "quarantine_write", err)
 		r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
 		return
@@ -64,46 +66,28 @@ func (r *Runner) handlePoisonMessage(
 func (r *Runner) handleBusinessFailure(
 	ctx context.Context,
 	d Delivery,
-	scope string,
+	processor *inbox.TransactionalProcessor,
 	env *event.Envelope,
-	eventId string,
-	headers map[string]string,
 	reasonCode string,
 	cause error,
 ) {
-	if !r.quarantineSet || r.quarantineCfg.isTransient(cause) {
+	if r.quarantineStore == nil || r.quarantineCfg.isTransient(cause) {
 		// 暂态依赖/忙锁故障不扣业务失败预算，仅退避重投。
 		r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
 		return
 	}
-	now := r.now().UTC()
-	nextDelay := r.quarantineCfg.nextRetryDelay(int32(d.DeliveryCount()))
+	in := failureInput(d, processor, env, reasonCode, cause)
+	nextRetry := r.now().UTC().Add(r.quarantineCfg.nextRetryDelay(int32(d.DeliveryCount())))
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.GracePeriod)
-	decision, err := r.quarantineStore.RecordBusinessFailure(
-		writeCtx,
-		quarantine.FailureInput{
-			ConsumerScope: scope,
-			EventId:       eventId,
-			OriginRef:     d.OriginRef(),
-			Subject:       d.Subject(),
-			RawPayload:    d.Data(),
-			SafeHeaders:   headers,
-			ReasonCode:    reasonCode,
-			LastError:     cause.Error(),
-			OnQuarantined: r.quarantineResultWriter(scope, env, reasonCode, cause),
-		},
-		r.quarantineCfg.MaxBusinessFailures,
-		now.Add(nextDelay),
-	)
+	decision, err := r.quarantineStore.RecordBusinessFailure(writeCtx, in, r.quarantineCfg.MaxBusinessFailures, nextRetry)
 	cancel()
 	if err != nil {
-		// 数据库不可用或摘要冲突：严禁 Term/ACK，退避重投。
+		// 失败次数尚未提交，保留消息供后续重投。
 		r.reportFailure(ctx, d, "quarantine_budget", err)
 		r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
 		return
 	}
 	if decision.ShouldTermAck {
-
 		if r.hooks.OnQuarantined != nil {
 			r.hooks.OnQuarantined(ctx, d, decision, cause)
 		}
@@ -132,20 +116,5 @@ func (r *Runner) termWithGrace(ctx context.Context, d Delivery) {
 func (r *Runner) reportFailure(ctx context.Context, d Delivery, stage string, err error) {
 	if r.hooks.OnFailure != nil {
 		r.hooks.OnFailure(ctx, d, stage, err)
-	}
-}
-
-// quarantineResultWriter 只在隔离存储提供的同一根事务内生成执行结果和回执。
-func (r *Runner) quarantineResultWriter(scope string, env *event.Envelope, reason string, cause error) func(context.Context) error {
-	if env == nil || env.EventId == "" {
-		return nil
-	}
-	return func(txCtx context.Context) error {
-		processor, err := inbox.NewTransactionalProcessor(r.txMgr, scope,
-			inbox.WithProcessorClock(r.now), inbox.WithReceiptOptions(r.receiptOpts))
-		if err != nil {
-			return err
-		}
-		return processor.RecordQuarantinedInTx(txCtx, env, reason, cause)
 	}
 }

@@ -17,9 +17,6 @@ import (
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/relay"
 	"github.com/fireflycore/gormx/tx"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
@@ -41,16 +38,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 	})
 
 	sqlDB := eventtest.OpenPostgres(t, cfg, schemaName)
-	eventtest.InitializeSchema(t, sqlDB)
-	gormDB, err := gorm.Open(postgres.New(postgres.Config{
-		Conn: sqlDB,
-	}), &gorm.Config{
-		Logger: gormlogger.Discard,
-	})
-	if err != nil {
-		t.Fatalf("open gorm: %v", err)
-	}
-
+	gormDB := eventtest.InitializeSchema(t, sqlDB)
 	txMgr, err := tx.NewManager(gormDB)
 	if err != nil {
 		t.Fatalf("new tx manager: %v", err)
@@ -97,12 +85,12 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new outbox store: %v", err)
 	}
-	queue, err := outbox.NewPGQueue(
-		sqlDB,
+	queue, err := outbox.NewQueue(
+		txMgr,
 		outbox.WithQueueClock(nowFn),
 	)
 	if err != nil {
-		t.Fatalf("new pg queue: %v", err)
+		t.Fatalf("new queue: %v", err)
 	}
 
 	// 1. 事务提交 -> AfterCommit 唤醒 -> Relay 抢占发布 -> CAS 标 SENT。

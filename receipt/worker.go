@@ -29,6 +29,35 @@ type DeliverySource interface {
 // Observer 可选应用回执观察回调，仅在回执归集提交且修订为新版本时触发，绝不生成二次回执。
 type Observer func(ctx context.Context, env *Envelope)
 
+// 允许已有的自定义队列继续以租约截止时间约束发送。
+type leaseRenewer interface {
+	RenewLease(ctx context.Context, id string, token int64, now, until time.Time) (bool, error)
+}
+
+// StageRetryScheduled 表示发送失败后已成功安排重试。
+const StageRetryScheduled = "retry_scheduled"
+
+// Failure 描述回执处理失败的阶段。批次错误和无法解码的消息没有回执标识。
+type Failure struct {
+	// Stage 标识失败所处阶段，StageRetryScheduled 表示重试计划已落库。
+	Stage string
+	// EventId 关联原事件，批次级错误时为空。
+	EventId string
+	// ReceiptId 关联本次回执，无法解析信封时为空。
+	ReceiptId string
+	// Err 保留底层错误供应用记录和分类。
+	Err error
+}
+
+// ErrorHandler 由应用提供，回执组件不自行选择日志输出。
+type ErrorHandler func(context.Context, Failure)
+
+func (h ErrorHandler) report(ctx context.Context, failure Failure) {
+	if h != nil {
+		h(ctx, failure)
+	}
+}
+
 // RelayConfig 配置消费方待发回执中继器。
 type RelayConfig struct {
 	// PollInterval 为空闲轮询待发回执表的间隔。
@@ -43,6 +72,7 @@ type RelayConfig struct {
 	SendTimeout time.Duration
 }
 
+// DefaultRelayConfig 返回待发回执的轮询、租约和重试默认值。
 func DefaultRelayConfig() RelayConfig {
 	return RelayConfig{
 		PollInterval: 500 * time.Millisecond,
@@ -57,18 +87,19 @@ func DefaultRelayConfig() RelayConfig {
 // PubAck 丢失或网络故障只使用原 receipt_id 重试，绝不回滚或重做已提交业务。
 type RelayWorker struct {
 	// queue 为待发回执持久化队列端口。
-	queue OutboxQueue
+	queue RelayQueue
 	// pub 为独立回执控制通道发布器。
 	pub Publisher
 	// cfg 为归一化后的中继运行配置。
 	cfg RelayConfig
 	// wakeup 用于消费事务提交后非阻塞唤醒发送循环。
 	wakeup <-chan struct{}
-	// now 为统一 UTC 时钟函数。
-	now func() time.Time
+	// OnError 接收领取、投递和写回错误。
+	OnError ErrorHandler
 }
 
-func NewRelayWorker(queue OutboxQueue, pub Publisher, cfg RelayConfig, wakeup <-chan struct{}) (*RelayWorker, error) {
+// NewRelayWorker 装配消费方的回执中继器，未提供唤醒通道时按周期轮询。
+func NewRelayWorker(queue RelayQueue, pub Publisher, cfg RelayConfig, wakeup <-chan struct{}) (*RelayWorker, error) {
 	if queue == nil {
 		return nil, errors.New("receipt: nil outbox queue")
 	}
@@ -96,28 +127,86 @@ func NewRelayWorker(queue OutboxQueue, pub Publisher, cfg RelayConfig, wakeup <-
 		pub:    pub,
 		cfg:    cfg,
 		wakeup: wakeup,
-		now:    func() time.Time { return time.Now().UTC() },
 	}, nil
 }
 
-// RunOnce 执行一轮待发回执扫描与投递，返回本轮处理的记录数。
+// RunOnce 返回本轮领取数量和错误，逐条通过 OnError 上报。单条写回失败不会阻止同批其他回执投递。
 func (w *RelayWorker) RunOnce(ctx context.Context) (int, error) {
-	items, err := w.queue.ClaimPending(ctx, w.cfg.BatchSize, w.cfg.Lease, w.now())
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	for _, item := range items {
-		sendCtx, cancel := context.WithTimeout(ctx, w.cfg.SendTimeout)
-		pubErr := w.pub.Publish(sendCtx, item.TargetSubject, item.ReceiptId, item.PayloadBytes)
-		cancel()
-		if pubErr != nil {
-			delay := w.cfg.RetryBackoff * time.Duration(min(int(item.RetryCount)+1, 16))
-			_, _ = w.queue.MarkRetry(ctx, item.ReceiptId, item.ClaimToken, w.now().Add(delay), pubErr.Error())
-			continue
+	now := time.Now().UTC()
+	items, err := w.queue.ClaimBatch(ctx, w.cfg.BatchSize, w.cfg.Lease, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			w.OnError.report(ctx, Failure{Stage: "claim", Err: err})
 		}
-		_, _ = w.queue.MarkSent(ctx, item.ReceiptId, item.ClaimToken, w.now())
+		return 0, err
 	}
-	return len(items), nil
+	var failures []error
+	until := now.Add(w.cfg.Lease)
+	for i := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		item := &items[i]
+		if err := w.send(ctx, item, until); err != nil {
+			w.OnError.report(ctx, Failure{Stage: "send", EventId: item.EventId, ReceiptId: item.ReceiptId, Err: err})
+			failures = append(failures, fmt.Errorf("receipt %s: %w", item.ReceiptId, err))
+		}
+	}
+	return len(items), errors.Join(failures...)
+}
+
+func (w *RelayWorker) send(ctx context.Context, item *PendingRecord, until time.Time) error {
+	if item.LockedUntil != nil {
+		until = *item.LockedUntil
+	}
+	now := time.Now().UTC()
+	// 已经过期的行交给下一轮重新领取，旧令牌不能继续投递。
+	if !until.After(now) {
+		return nil
+	}
+	if q, ok := w.queue.(leaseRenewer); ok && until.Sub(now) <= w.cfg.SendTimeout {
+		until = now.Add(w.cfg.Lease)
+		owned, err := q.RenewLease(ctx, item.ReceiptId, item.ClaimToken, now, until)
+		if err != nil {
+			return fmt.Errorf("renew lease: %w", err)
+		}
+		if !owned {
+			return errors.New("lease lost before publish")
+		}
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, min(w.cfg.SendTimeout, time.Until(until)))
+	if err := sendCtx.Err(); err != nil {
+		cancel()
+		return err
+	}
+	pubErr := w.pub.Publish(sendCtx, item.TargetSubject, item.ReceiptId, item.PayloadBytes)
+	cancel()
+
+	// 退出时也给已发出的回执一次有截止时间的状态写回机会。
+	writeCtx, done := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.SendTimeout)
+	defer done()
+	var owned bool
+	var err error
+	if pubErr == nil {
+		owned, err = w.queue.MarkSent(writeCtx, item.ReceiptId, item.ClaimToken, time.Now().UTC())
+	} else {
+		delay := w.cfg.RetryBackoff * time.Duration(min(int(item.RetryCount)+1, 16))
+		owned, err = w.queue.MarkRetry(writeCtx, item.ReceiptId, item.ClaimToken, time.Now().UTC().Add(delay), pubErr.Error())
+	}
+	if err != nil {
+		return fmt.Errorf("write delivery status: %w", errors.Join(pubErr, err))
+	}
+	if !owned {
+		return errors.New("lease lost during status update")
+	}
+	if pubErr != nil {
+		w.OnError.report(writeCtx, Failure{Stage: StageRetryScheduled, EventId: item.EventId, ReceiptId: item.ReceiptId, Err: pubErr})
+	}
+	return nil
 }
 
 // Run 持续轮询并响应事务提交后唤醒，直到 ctx 取消。
@@ -126,8 +215,12 @@ func (w *RelayWorker) Run(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		if _, err := w.RunOnce(ctx); err != nil && ctx.Err() != nil {
+		n, err := w.RunOnce(ctx)
+		if ctx.Err() != nil {
 			return nil
+		}
+		if err == nil && n == w.cfg.BatchSize {
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -157,16 +250,17 @@ type ReceiverWorker struct {
 	// source 为独立控制回执通道的拉取源。
 	source DeliverySource
 	// store 为发布方已收回执归集存储端口（带修订 CAS）。
-	store ReceiverStore
+	store Writer
 	// cfg 为归一化后的接收运行配置。
 	cfg ReceiverConfig
 	// observer 为可选的应用层新修订回执观察回调。
 	observer Observer
-	// now 为统一 UTC 时钟函数。
-	now func() time.Time
+	// OnError 接收拉取和处理错误。
+	OnError ErrorHandler
 }
 
-func NewReceiverWorker(source DeliverySource, store ReceiverStore, cfg ReceiverConfig, observer Observer) (*ReceiverWorker, error) {
+// NewReceiverWorker 装配发布方的回执接收器，新修订入库且确认消息后才通知观察者。
+func NewReceiverWorker(source DeliverySource, store Writer, cfg ReceiverConfig, observer Observer) (*ReceiverWorker, error) {
 	if source == nil {
 		return nil, errors.New("receipt: nil delivery source")
 	}
@@ -187,42 +281,45 @@ func NewReceiverWorker(source DeliverySource, store ReceiverStore, cfg ReceiverC
 		store:    store,
 		cfg:      cfg,
 		observer: observer,
-		now:      func() time.Time { return time.Now().UTC() },
 	}, nil
 }
 
 // ProcessDelivery 处理单条控制回执消息：校验控制 Subject 与信封后幂等归集，确认保存后再 ACK。
-func (w *ReceiverWorker) ProcessDelivery(ctx context.Context, d Delivery) error {
+func (w *ReceiverWorker) ProcessDelivery(ctx context.Context, d Delivery) (err error) {
 	if d == nil {
 		return nil
 	}
+	failure := Failure{Stage: "validate"}
+	defer func() {
+		if err != nil && ctx.Err() == nil {
+			failure.Err = err
+			w.OnError.report(ctx, failure)
+		}
+	}()
 	envName, sourceService, err := ParseSubject(d.Subject())
 	if err != nil {
-		_ = d.Term(ctx)
-		return err
+		return errors.Join(err, d.Term(ctx))
 	}
 	if w.cfg.ExpectedEnv != "" && envName != w.cfg.ExpectedEnv {
-		_ = d.Term(ctx)
-		return fmt.Errorf("%w: subject env %q != expected %q", ErrInvalidReceiptSubject, envName, w.cfg.ExpectedEnv)
+		return errors.Join(fmt.Errorf("%w: subject env %q != expected %q", ErrInvalidReceiptSubject, envName, w.cfg.ExpectedEnv), d.Term(ctx))
 	}
 	if w.cfg.ExpectedService != "" && sourceService != w.cfg.ExpectedService {
-		_ = d.Term(ctx)
-		return fmt.Errorf("%w: subject source_service %q != expected %q", ErrInvalidReceiptSubject, sourceService, w.cfg.ExpectedService)
+		return errors.Join(fmt.Errorf("%w: subject source_service %q != expected %q", ErrInvalidReceiptSubject, sourceService, w.cfg.ExpectedService), d.Term(ctx))
 	}
 	env, err := UnmarshalEnvelope(d.Data())
 	if err != nil {
-		_ = d.Term(ctx)
-		return err
+		return errors.Join(err, d.Term(ctx))
 	}
 	if env.SourceService != sourceService {
-		_ = d.Term(ctx)
-		return fmt.Errorf("%w: envelope source_service %q != subject %q", ErrInvalidReceipt, env.SourceService, sourceService)
+		return errors.Join(fmt.Errorf("%w: envelope source_service %q != subject %q", ErrInvalidReceipt, env.SourceService, sourceService), d.Term(ctx))
 	}
-	updated, err := w.store.SaveReceived(ctx, env, w.now())
+	failure.EventId, failure.ReceiptId = env.EventId, env.ReceiptId
+	failure.Stage = "save"
+	updated, err := w.store.SaveReceived(ctx, env, time.Now().UTC())
 	if err != nil {
-		_ = d.NakWithDelay(ctx, w.cfg.RetryDelay)
-		return err
+		return errors.Join(err, d.NakWithDelay(ctx, w.cfg.RetryDelay))
 	}
+	failure.Stage = "ack"
 	if err := d.Ack(ctx); err != nil {
 		return err
 	}
@@ -233,7 +330,14 @@ func (w *ReceiverWorker) ProcessDelivery(ctx context.Context, d Delivery) error 
 }
 
 func (w *ReceiverWorker) safeObserve(ctx context.Context, env *Envelope) {
-	defer func() { _ = recover() }()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			w.OnError.report(ctx, Failure{
+				Stage: "observe", EventId: env.EventId, ReceiptId: env.ReceiptId,
+				Err: fmt.Errorf("receipt: observer panic: %v", recovered),
+			})
+		}
+	}()
 	w.observer(ctx, env)
 }
 
@@ -248,6 +352,7 @@ func (w *ReceiverWorker) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
+			w.OnError.report(ctx, Failure{Stage: "fetch", Err: err})
 			select {
 			case <-ctx.Done():
 				return nil
@@ -256,6 +361,9 @@ func (w *ReceiverWorker) Run(ctx context.Context) error {
 			continue
 		}
 		for _, d := range deliveries {
+			if ctx.Err() != nil {
+				return nil
+			}
 			_ = w.ProcessDelivery(ctx, d)
 		}
 	}

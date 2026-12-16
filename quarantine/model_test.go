@@ -6,7 +6,14 @@ import (
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/quarantine"
+	"github.com/fireflycore/gormx/tx"
 )
+
+func TestStoreRequiresTransactionManager(t *testing.T) {
+	if _, err := quarantine.NewStore(nil); !errors.Is(err, tx.ErrNilDB) {
+		t.Fatalf("missing quarantine transaction manager: %v", err)
+	}
+}
 
 func TestRecoveryKeys(t *testing.T) {
 	id, err := event.NewEventId()

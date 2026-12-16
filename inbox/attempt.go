@@ -13,10 +13,14 @@ import (
 
 // AttemptTracker 使用 gormx 独立短事务持久领取与尝试，业务回滚不抹去执行归因。
 type AttemptTracker struct {
-	txMgr            TxExecutor
+	// txMgr 在业务事务外独立登记领取和失败结果。
+	txMgr TxExecutor
+	// executorInstance 记录本次实际执行的服务实例。
 	executorInstance string
-	executorRegion   string
-	now              func() time.Time
+	// executorRegion 记录该实例所在地区。
+	executorRegion string
+	// now 用于计算领取时间、租约截止时间和本次执行耗时。
+	now func() time.Time
 }
 
 // ExecutionClaim 是一次已持久确认的执行归属；重复投递只新增尝试，不增加结果修订。
@@ -42,7 +46,7 @@ func NewAttemptTracker(manager TxExecutor, executorInstance, executorRegion stri
 		txMgr:            manager,
 		executorInstance: executorInstance,
 		executorRegion:   executorRegion,
-		now:              func() time.Time { return time.Now().UTC() },
+		now:              time.Now,
 	}, nil
 }
 
@@ -54,10 +58,22 @@ func lockExecution(db *gorm.DB, scope, eventId string) (*Record, error) {
 }
 
 func ensureExecution(db *gorm.DB, scope, eventId, eventType string, now time.Time) (*Record, error) {
-	if err := db.Exec(`INSERT INTO sys_inbox
-        (consumer_scope,event_id,event_type,handler_mode,status,created_at,updated_at)
-        VALUES (?,?,?,'TRANSACTIONAL','PROCESSING',?,?)
-        ON CONFLICT (consumer_scope,event_id) DO NOTHING`, scope, eventId, eventType, now, now).Error; err != nil {
+	// 同一订阅的并发投递共享一行，冲突时保留已提交的结果和租约。
+	initial := Record{
+		ConsumerScope: scope,
+		EventId:       eventId,
+		EventType:     eventType,
+		HandlerMode:   event.HandlerModeTransactional,
+		Status:        StatusProcessing,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	err := db.Select("consumer_scope", "event_id", "event_type", "handler_mode", "status", "created_at", "updated_at").
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "consumer_scope"}, {Name: "event_id"}},
+			DoNothing: true,
+		}).Create(&initial).Error
+	if err != nil {
 		return nil, err
 	}
 	rec, err := lockExecution(db, scope, eventId)
@@ -97,7 +113,7 @@ func (t *AttemptTracker) ClaimExecution(ctx context.Context, scope, eventId, eve
 			lockUntil := claim.StartedAt.Add(lease)
 			if err := db.Model(&Record{}).Where("consumer_scope = ? AND event_id = ?", scope, eventId).
 				Updates(map[string]any{
-					"status":         string(StatusProcessing),
+					"status":         StatusProcessing,
 					"claim_token":    rec.ClaimToken,
 					"owner_instance": t.executorInstance,
 					"owner_region":   t.executorRegion,
@@ -107,9 +123,9 @@ func (t *AttemptTracker) ClaimExecution(ctx context.Context, scope, eventId, eve
 				return err
 			}
 			// 没有终态的旧尝试保留为结果未明，而非伪造旧业务失败。
-			if err := db.Model(&AttemptRecord{}).Where("consumer_scope = ? AND event_id = ? AND status = ?", scope, eventId, string(AttemptStatusStarted)).
+			if err := db.Model(&AttemptRecord{}).Where("consumer_scope = ? AND event_id = ? AND status = ?", scope, eventId, AttemptStatusStarted).
 				Updates(map[string]any{
-					"status":        string(AttemptStatusUncertain),
+					"status":        AttemptStatusUncertain,
 					"error_message": "execution ownership expired before result confirmation",
 					"finished_at":   claim.StartedAt,
 				}).Error; err != nil {
@@ -155,9 +171,9 @@ func (t *AttemptTracker) ClaimExecution(ctx context.Context, scope, eventId, eve
 
 func finishAttemptInTx(db *gorm.DB, claim *ExecutionClaim, status AttemptStatus, message string, now time.Time) error {
 	duration := max(int64(0), now.Sub(claim.StartedAt).Milliseconds())
-	res := db.Model(&AttemptRecord{}).Where("id = ? AND claim_token = ? AND status = ?", claim.AttemptId, claim.Token, string(AttemptStatusStarted)).
+	res := db.Model(&AttemptRecord{}).Where("id = ? AND claim_token = ? AND status = ?", claim.AttemptId, claim.Token, AttemptStatusStarted).
 		Updates(map[string]any{
-			"status":        string(status),
+			"status":        status,
 			"error_message": message,
 			"finished_at":   now,
 			"duration_ms":   duration,
@@ -199,8 +215,8 @@ func (t *AttemptTracker) RecordAttemptFailure(ctx context.Context, claim *Execut
 			return nil
 		}
 		return db.Model(&Record{}).Where("consumer_scope = ? AND event_id = ? AND claim_token = ? AND status = ?",
-			rec.ConsumerScope, rec.EventId, claim.Token, string(StatusProcessing)).Updates(map[string]any{
-			"status":       string(inboxStatus),
+			rec.ConsumerScope, rec.EventId, claim.Token, StatusProcessing).Updates(map[string]any{
+			"status":       inboxStatus,
 			"locked_until": nil,
 			"last_error":   message,
 			"updated_at":   now,

@@ -29,7 +29,9 @@ const (
 
 // Scope 表示显式声明的事件事实作用域。
 type Scope struct {
-	kind     ScopeKind
+	// kind 区分显式的全局和租户作用域，零值表示未指定。
+	kind ScopeKind
+	// tenantId 只在租户作用域内参与主题路由。
 	tenantId string
 }
 
@@ -90,12 +92,18 @@ func (s Scope) SubjectToken() (string, error) {
 // SubjectParts 表示固定七槽位 Subject 的结构化组成部分：
 // evt.<env>.<provider_app_id>.<domain>.<event_name>.<v1>.<tenant_id_or_global>
 type SubjectParts struct {
-	Env           string
+	// Env 是事件所属的部署环境。
+	Env string
+	// ProviderAppId 是发布服务的稳定标识。
 	ProviderAppId string
-	Domain        string
-	EventName     string
-	MajorVersion  uint32
-	Scope         Scope
+	// Domain 是事件契约所属的业务域。
+	Domain string
+	// EventName 是域内事件名。
+	EventName string
+	// MajorVersion 是主题中版本段对应的契约主版本。
+	MajorVersion uint32
+	// Scope 指定租户或全局作用域，决定主题的最后一段。
+	Scope Scope
 }
 
 // BuildSubject 校验全部七个槽位并生成确定 NATS Subject。

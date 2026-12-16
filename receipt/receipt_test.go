@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
@@ -12,11 +13,13 @@ import (
 )
 
 type memOutboxQueue struct {
-	mu      sync.Mutex
-	records map[string]*receipt.PendingRecord
+	mu        sync.Mutex
+	records   map[string]*receipt.PendingRecord
+	writeErr  error
+	afterSent func()
 }
 
-func (m *memOutboxQueue) ClaimPending(_ context.Context, limit int, lease time.Duration, now time.Time) ([]receipt.PendingRecord, error) {
+func (m *memOutboxQueue) ClaimBatch(_ context.Context, limit int, lease time.Duration, now time.Time) ([]receipt.PendingRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []receipt.PendingRecord
@@ -38,7 +41,14 @@ func (m *memOutboxQueue) ClaimPending(_ context.Context, limit int, lease time.D
 
 func (m *memOutboxQueue) MarkSent(_ context.Context, id string, token int64, sentAt time.Time) (bool, error) {
 	m.mu.Lock()
+	if m.afterSent != nil {
+		defer m.afterSent()
+		m.afterSent = nil
+	}
 	defer m.mu.Unlock()
+	if m.writeErr != nil {
+		return false, m.writeErr
+	}
 	r, ok := m.records[id]
 	if !ok || r.Status != receipt.OutboxStatusSending || r.ClaimToken != token {
 		return false, nil
@@ -52,6 +62,9 @@ func (m *memOutboxQueue) MarkSent(_ context.Context, id string, token int64, sen
 func (m *memOutboxQueue) MarkRetry(_ context.Context, id string, token int64, nextRetryAt time.Time, lastErr string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.writeErr != nil {
+		return false, m.writeErr
+	}
 	r, ok := m.records[id]
 	if !ok || r.Status != receipt.OutboxStatusSending || r.ClaimToken != token {
 		return false, nil
@@ -149,6 +162,15 @@ func (emptySource) Fetch(context.Context, int, time.Duration) ([]receipt.Deliver
 	return nil, nil
 }
 
+func TestReceiptStoresRequireDatabase(t *testing.T) {
+	if _, err := receipt.NewOutboxQueue(nil); err == nil {
+		t.Fatal("outbox queue accepted a missing database")
+	}
+	if _, err := receipt.NewReceiverStore(nil); err == nil {
+		t.Fatal("receiver store accepted a missing database")
+	}
+}
+
 func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	evId, _ := event.NewEventId()
 	r1Id, _ := event.NewEventId()
@@ -208,8 +230,13 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var reported receipt.Failure
+	relayWorker.OnError = func(_ context.Context, failure receipt.Failure) { reported = failure }
 	if n, err := relayWorker.RunOnce(context.Background()); err != nil || n != 1 {
 		t.Fatalf("first run: n=%d err=%v", n, err)
+	}
+	if reported.Err == nil || reported.Stage != "retry_scheduled" || reported.EventId != evId || reported.ReceiptId != r2Id {
+		t.Fatalf("missing retry context: %+v", reported)
 	}
 	if queue.records[r2Id].Status != receipt.OutboxStatusPending || queue.records[r2Id].RetryCount != 1 {
 		t.Fatalf("expected pending retry after PubAck loss: %+v", queue.records[r2Id])
@@ -238,6 +265,9 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var failures []receipt.Failure
+	receiver.OnError = func(_ context.Context, failure receipt.Failure) { failures = append(failures, failure) }
+
 	// First receive rev 2 with ACK failure (simulating receiver ACK lost) -> persisted!
 	d1 := &stubDelivery{
 		subject: subj,
@@ -246,6 +276,11 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	}
 	if err := receiver.ProcessDelivery(context.Background(), d1); err == nil {
 		t.Fatal("expected ack error propagated")
+	}
+
+	if len(failures) != 1 || failures[0].Stage != "ack" || failures[0].Err != d1.ackErr ||
+		failures[0].EventId != evId || failures[0].ReceiptId != r2Id {
+		t.Fatalf("missing ACK context: %+v", failures)
 	}
 
 	// Redelivery of rev 2 -> idempotent no-op update, ACK succeeds, observer not double-fired!
@@ -283,5 +318,142 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	list, _ := store.ListByEventId(context.Background(), evId)
 	if len(list) != 1 || list[0].ResultRevision != 2 || list[0].Outcome != event.OutcomeSucceeded {
 		t.Fatalf("late rev 1 must not overwrite rev 2: %+v", list)
+	}
+}
+
+func TestRelayReportsWriteFailure(t *testing.T) {
+	fault := errors.New("database unavailable")
+	for _, failures := range []int{0, 1} {
+		queue := &memOutboxQueue{
+			records:  map[string]*receipt.PendingRecord{"a": {ReceiptId: "a", Status: receipt.OutboxStatusPending}},
+			writeErr: fault,
+		}
+		worker, err := receipt.NewRelayWorker(queue, &flakyPublisher{failLeft: failures}, receipt.DefaultRelayConfig(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := worker.RunOnce(t.Context()); n != 1 || !errors.Is(err, fault) {
+			t.Errorf("publish failures=%d claimed=%d err=%v", failures, n, err)
+		}
+	}
+}
+
+type publishFunc func(context.Context, string, string, []byte) error
+
+func (f publishFunc) Publish(ctx context.Context, subject, id string, data []byte) error {
+	return f(ctx, subject, id, data)
+}
+
+func TestRelaySkipsReceiptsTakenByAnotherWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := receipt.DefaultRelayConfig()
+		queue := &memOutboxQueue{records: make(map[string]*receipt.PendingRecord)}
+		for range cfg.BatchSize {
+			id, err := event.NewEventId()
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.records[id] = &receipt.PendingRecord{ReceiptId: id, Status: receipt.OutboxStatusPending}
+		}
+		sent := make(map[string]int)
+		pub := publishFunc(func(_ context.Context, _, id string, _ []byte) error {
+			sent[id]++
+			return nil
+		})
+		first, err := receipt.NewRelayWorker(queue, pub, cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := receipt.NewRelayWorker(queue, pub, cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 第一次写回完成后暂停，期间另一实例接管剩余租约。
+		queue.afterSent = func() {
+			time.Sleep(cfg.Lease + time.Second)
+			if n, err := second.RunOnce(t.Context()); err != nil || n != cfg.BatchSize-1 {
+				t.Fatalf("takeover: n=%d err=%v", n, err)
+			}
+		}
+		if _, err := first.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for id, record := range queue.records {
+			if sent[id] != 1 || record.Status != receipt.OutboxStatusSent {
+				t.Fatalf("%s published %d times, status=%s", id, sent[id], record.Status)
+			}
+		}
+	})
+}
+
+type renewingQueue struct {
+	*memOutboxQueue
+	renewals int
+	lost     bool
+}
+
+func (q *renewingQueue) RenewLease(_ context.Context, id string, token int64, now, until time.Time) (bool, error) {
+	q.renewals++
+	r := q.records[id]
+	if q.lost || r.ClaimToken != token || !r.LockedUntil.After(now) {
+		return false, nil
+	}
+	r.LockedUntil = &until
+	return true, nil
+}
+
+func TestRelayRenewsBeforePublishingLateBatchItems(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := receipt.DefaultRelayConfig()
+			q := &renewingQueue{
+				memOutboxQueue: &memOutboxQueue{
+					records: map[string]*receipt.PendingRecord{
+						"a": {ReceiptId: "a", Status: receipt.OutboxStatusPending},
+						"b": {ReceiptId: "b", Status: receipt.OutboxStatusPending},
+					},
+					afterSent: func() { time.Sleep(cfg.Lease - time.Second) },
+				},
+				lost: lost,
+			}
+			pub := &flakyPublisher{}
+			worker, err := receipt.NewRelayWorker(q, pub, cfg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := worker.RunOnce(t.Context())
+			want := 2
+			if lost {
+				want = 1
+			}
+			if n != 2 || q.renewals != 1 || len(pub.sentIds) != want || (err != nil) != lost {
+				t.Fatalf("lost=%t n=%d renewals=%d sent=%v err=%v", lost, n, q.renewals, pub.sentIds, err)
+			}
+		})
+	}
+}
+
+func TestRelayReportsLostWriteOnShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	q := &memOutboxQueue{records: map[string]*receipt.PendingRecord{
+		"a": {ReceiptId: "a", Status: receipt.OutboxStatusPending},
+		"b": {ReceiptId: "b", Status: receipt.OutboxStatusPending},
+	}}
+	calls := 0
+	pub := publishFunc(func(_ context.Context, _, id string, _ []byte) error {
+		calls++
+		q.records[id].ClaimToken++
+		cancel()
+		return nil
+	})
+	worker, err := receipt.NewRelayWorker(q, pub, receipt.DefaultRelayConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reports []receipt.Failure
+	worker.OnError = func(_ context.Context, failure receipt.Failure) { reports = append(reports, failure) }
+	if err := worker.Run(ctx); err != nil || calls != 1 || len(reports) != 1 || reports[0].Err == nil {
+		t.Fatalf("calls=%d reports=%v err=%v", calls, reports, err)
 	}
 }

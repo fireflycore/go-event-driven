@@ -1,8 +1,6 @@
 package consumer
 
 import (
-	"context"
-
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 )
@@ -24,23 +22,14 @@ func (b RouteBinding) resolveResultHandler() inbox.ResultHandler {
 	if b.ResultHandler != nil {
 		return b.ResultHandler
 	}
-	if b.Handler == nil {
-		return nil
-	}
-	h := b.Handler
-	return func(txCtx context.Context, env *event.Envelope) (event.HandlerResult, error) {
-		if err := h(txCtx, env); err != nil {
-			return event.HandlerResult{}, err
-		}
-		return event.HandlerResult{Outcome: event.OutcomeSucceeded}, nil
-	}
+	return b.Handler.WithResult()
 }
 
 type compiledRoute struct {
 	// desc 为匹配事件类型的已注册契约描述符。
 	desc event.EventDescriptor
-	// binding 为原始路由绑定配置。
-	binding RouteBinding
+	// allowedEnv 限制该订阅可接收的事件环境。
+	allowedEnv string
 	// handler 为归一化后的结构化结果处理回调。
 	handler inbox.ResultHandler
 	// processor 为当前订阅独占的事务型 Inbox 执行器。
