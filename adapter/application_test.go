@@ -119,7 +119,7 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 	}
 	other := catalog.bindings("projections", "other")
 	for i := range bindings {
-		if bindings[i].AllowedEnv != "test" || other[i].AllowedEnv != "other" || catalog.groups["projections"][i].AllowedEnv != "" {
+		if bindings[i].AllowedEnv != "test" || other[i].AllowedEnv != "other" || catalog.groups["projections"].routes[i].AllowedEnv != "" {
 			t.Fatal("instances changed a shared subscription binding")
 		}
 	}
@@ -175,6 +175,68 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 	}
 	if observedReceipts != 0 {
 		t.Fatal("registration invoked the receipt observer")
+	}
+}
+
+func TestCatalogBindings(t *testing.T) {
+	// 一个进程发布两类事件，消费两个提供方的三类事件，两个方向均有回执。
+	handle := func(context.Context, *event.Envelope) error { return nil }
+	sync := SubscriptionGroup{Name: "sync", Provider: "identity", FetchBatch: 1}
+	audit := SubscriptionGroup{Name: "audit", Provider: "billing"}
+	catalog, err := RegisterEvents(
+		DeclarePublish(applicationTestDescriptor("created")),
+		DeclarePublish(applicationTestDescriptor("deleted")),
+		sync.Subscribe("sync.user", applicationTestDescriptor("updated"), handle),
+		sync.Subscribe("sync.user", applicationTestDescriptor("disabled"), handle),
+		audit.Subscribe("audit.user", applicationTestDescriptor("charged"), handle),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := catalog.Bindings("prod", "account", ReceiptOptions{Publish: true, Receive: true, FetchBatch: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.validate(catalog, event.ProducerIdentity{ServiceAppId: "account-id", Env: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Publisher.Stream != "FF_PROD_ACCOUNT_EVENTS" || len(cfg.Subscriptions) != 2 ||
+		cfg.Subscriptions["sync"] != (SubscriptionConfig{Stream: "FF_PROD_IDENTITY_EVENTS", Consumer: "ACCOUNT_SYNC", FetchBatch: 1}) ||
+		cfg.Subscriptions["audit"] != (SubscriptionConfig{Stream: "FF_PROD_BILLING_EVENTS", Consumer: "ACCOUNT_AUDIT"}) {
+		t.Fatalf("unexpected bindings: %+v", cfg)
+	}
+	if *cfg.Receipt != (ReceiptConfig{PublishStream: "FF_PROD_RECEIPTS", ReceiveStream: "FF_PROD_RECEIPTS", ReceiveConsumer: "ACCOUNT_RECEIPTS", FetchBatch: 8}) {
+		t.Fatalf("unexpected receipts: %+v", cfg.Receipt)
+	}
+	// 同一注册表可用于不同环境，实例变化不影响 durable。
+	other, err := catalog.Bindings("test", "account", ReceiptOptions{})
+	if err != nil || other.Receipt != nil || other.Publisher.Stream != "FF_TEST_ACCOUNT_EVENTS" ||
+		other.Subscriptions["sync"].Stream != "FF_TEST_IDENTITY_EVENTS" || other.Subscriptions["sync"].Consumer != "ACCOUNT_SYNC" ||
+		cfg.Subscriptions["sync"].Stream != "FF_PROD_IDENTITY_EVENTS" {
+		t.Fatalf("independent bindings: %+v, %v", other, err)
+	}
+}
+
+func TestCatalogBindingsRequireOneProviderPerGroup(t *testing.T) {
+	handle := func(context.Context, *event.Envelope) error { return nil }
+	updated, disabled := applicationTestDescriptor("updated"), applicationTestDescriptor("disabled")
+	first := SubscriptionGroup{Name: "sync", Provider: "user"}
+	for _, other := range []SubscriptionGroup{
+		{Name: "sync", Provider: "identity"},
+		{Name: "sync", Provider: "user", FetchBatch: 1},
+	} {
+		_, err := RegisterEvents(first.Subscribe("sync.user", updated, handle), other.Subscribe("sync.user", disabled, handle))
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("conflicting group %+v: %v", other, err)
+		}
+	}
+	// 显式绑定仍支持旧的注册方式，自动命名则必须知道真实提供方。
+	catalog, err := RegisterEvents(Subscribe("sync", "sync.user", updated, handle))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.Bindings("prod", "account", ReceiptOptions{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("missing provider: %v", err)
 	}
 }
 

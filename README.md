@@ -83,47 +83,30 @@ func NewNATS(cfg *natsx.Config) (*nats.Conn, func(), error) {
 }
 ```
 
-`messaging/events` 只控制事件运行时。下面的服务消费订单事件，发布履约事件，同时收发业务回执。
-
-```json
-{
-  "enabled": true,
-  "publisher": {"stream": "FF_PROD_FULFILLMENT"},
-  "subscriptions": {
-    "dispatch": {"stream": "FF_PROD_ORDER", "consumer": "FULFILLMENT_DISPATCH"}
-  },
-  "receipt": {
-    "publish_stream": "FF_PROD_RECEIPTS",
-    "receive_stream": "FF_PROD_RECEIPTS",
-    "receive_consumer": "FULFILLMENT_RECEIPTS"
-  }
-}
-```
+事件绑定属于业务代码，不放入配置中心。业务代码声明发布事件、订阅组、上游服务和回执方向，SDK 按当前环境和服务名生成预建资源绑定。配置中心只需要提供 `messaging/nats`。
 
 ```go
-type EventConfig struct {
-    Enabled bool `json:"enabled"`
-    adapter.ApplicationConfig
-}
-```
-
-```go
-// 在事件 provider 中接收上述 nc 和服务已有的事务管理器。
-if !cfg.Enabled {
-    return nil, nil
-}
 catalog, err := adapter.RegisterEvents(
     adapter.DeclarePublish(dispatchedDesc),
-    adapter.SubscribeResult("dispatch", "fulfillment.dispatch", orderCreatedDesc, dispatchHandler),
-    adapter.ObserveResults(func(ctx context.Context, r *receipt.Envelope) {
-        // 可选通知。回执已由框架持久化。
-    }),
+    adapter.SubscriptionGroup{
+        Name: "dispatch", Provider: "order", FetchBatch: 1,
+    }.SubscribeResult("fulfillment.dispatch", orderCreatedDesc, dispatchHandler),
 )
 if err != nil {
     return nil, err
 }
-return adapter.NewApplication(cfg.ApplicationConfig, appConfig, txMgr, nc, catalog, serverLogger)
+bindings, err := catalog.Bindings(
+    appConfig.Env,
+    serviceConfig.Name,
+    adapter.ReceiptOptions{Publish: true, Receive: true, FetchBatch: 1},
+)
+if err != nil {
+    return nil, err
+}
+return adapter.NewApplication(bindings, appConfig, txMgr, nc, catalog, serverLogger)
 ```
+
+`Bindings` 只生成本地装配参数，不访问 NATS，也不创建 Stream 或 Consumer。以上示例会生成 `FF_<ENV>_FULFILLMENT_EVENTS`、`FF_<ENV>_ORDER_EVENTS`、`FULFILLMENT_DISPATCH`、`FF_<ENV>_RECEIPTS` 和 `FULFILLMENT_RECEIPTS`。部署工具负责预建这些资源，应用启动时负责核对资源覆盖和消费能力。
 
 `NewApplication` 成功后即可使用查询端口。它不读证书、不建立或关闭 NATS 连接。缺少必要的客户端时，构造返回 `adapter.ErrInvalidConfig`。服务的 Wire 入口返回清理函数，在 `main` 中装配成功后立即 `defer cleanup()`，保证各使用方退出后再释放连接。如果后续 provider 装配失败，Wire 也会调用已注册的清理函数。
 
@@ -139,7 +122,7 @@ return adapter.NewApplication(cfg.ApplicationConfig, appConfig, txMgr, nc, catal
 
 只有业务需要同步确认某个订阅的执行结果时才调用 `WaitReceipt`。消费方配置 `receipt.publish_stream`，发布方配置 `receipt.receive_stream` 和 `receipt.receive_consumer`。同一发布服务的实例共享回执归集表，任一实例都能读取其他实例已写入的结果。
 
-低流量下，拉取一批事件和一批回执可能各等待 2 秒。需要在请求内快速确认时，将消费方的 `subscriptions.<组名>.fetch_batch` 和发布方的 `receipt.fetch_batch` 都设为 `1`。这样单条消息到达就会处理，代价是积压时拉取次数增加。省略或设为 `0` 时保留默认批量，事件为 16 条，回执为 32 条。该选项不影响 Relay 的发送批量。
+低流量下，拉取一批事件和一批回执可能各等待 2 秒。需要在请求内快速确认时，在 `SubscriptionGroup` 和 `ReceiptOptions` 中将 `FetchBatch` 设为 `1`。这样单条消息到达就会处理，代价是积压时拉取次数增加。设为 `0` 时保留默认批量，事件为 16 条，回执为 32 条。该选项不影响 Relay 的发送批量。
 
 在 `InRootTx` 成功返回后，使用外层请求上下文和 `Publish` 返回的 `eventId`。以下示例假设订阅双方已约定 `APPLIED` 表示业务写入完成。
 
@@ -239,7 +222,7 @@ appEvents, err := adapter.NewApplication(cfg, appConfig, manager, nc, catalog, l
 
 ## 在 go-layout 中按需接入
 
-模板默认从 `database/postgres` 读取 PostgreSQL 配置。普通服务可以只使用 `gormx/tx`。采用事件的服务在 `internal/conf` 额外读取 `messaging/events`，在 `internal/data` 一并注册业务表和事件表，并向仓储和 `NewApplication` 注入同一个 `*tx.Manager`。NATS 连接由服务创建并作为 `*nats.Conn` 注入。
+模板默认从 `database/postgres` 读取 PostgreSQL 配置。普通服务可以只使用 `gormx/tx`。采用事件的服务在 `internal/conf` 读取 `messaging/nats`，在 `internal/data` 一并注册业务表和事件表，并向仓储和 `NewApplication` 注入同一个 `*tx.Manager`。事件声明和资源绑定在业务组合根中完成。NATS 连接由服务创建并作为 `*nats.Conn` 注入。
 
 ### 同一服务既发布又订阅
 
@@ -257,12 +240,18 @@ appEvents, err := adapter.NewApplication(cfg, appConfig, manager, nc, catalog, l
 e := &Events{apply: apply}
 catalog, err := adapter.RegisterEvents(
     adapter.DeclarePublish(dispatched),
-    adapter.Subscribe("dispatch", "fulfillment.dispatch", created, e.onCreated),
+    adapter.SubscriptionGroup{Name: "dispatch", Provider: "order"}.Subscribe(
+        "fulfillment.dispatch", created, e.onCreated,
+    ),
 )
 if err != nil {
     return nil, err
 }
-e.app, err = adapter.NewApplication(cfg, appConfig, manager, nc, catalog, log)
+bindings, err := catalog.Bindings(appConfig.Env, serviceConfig.Name, adapter.ReceiptOptions{})
+if err != nil {
+    return nil, err
+}
+e.app, err = adapter.NewApplication(bindings, appConfig, manager, nc, catalog, log)
 if err != nil {
     return nil, err
 }
@@ -273,7 +262,7 @@ return e, nil
 
 ### 启动与退出
 
-1. 服务在装配时处理 `enabled`。关闭事件时跳过构造和启动，管理端口报告事件未启用，依赖事件的写入接口须停止接单。
+1. 服务在装配时注册事件目录并生成资源绑定。已接入事件的服务缺少 NATS、事务管理器或预建资源时启动失败，依赖事件的写入接口不会在运行时静默降级。
 2. 在 `cmd/server` 中用独立可取消的上下文启动阻塞的 `Application.Run`，同时监听其返回值、启动超时和进程退出信号。预检通过且 `Ready()` 为真后再调用 `SidecarAgent.Run`。Agent 会先启动注册流程，再异步执行 `Serve`。
 3. 运行中事件异常退出时取消服务运行上下文，向主流程返回事件错误。启动失败或提前退出也要释放已构造的资源。
 4. 正常退出时，先摘流，在 `internal/server` 的 `Shutdown` 中等 `grpcServer.Stop()` 收尾，再停止事件并等待 `Run` 返回，最后由各资源的所有者释放 NATS、出站连接、数据库和遥测资源。这样在途 RPC 仍有机会收到回执。

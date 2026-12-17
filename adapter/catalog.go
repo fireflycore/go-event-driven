@@ -18,7 +18,7 @@ type Catalog struct {
 	// publications 保存本应用显式声明允许发布的事件类型映射。
 	publications map[string]event.EventDescriptor
 	// groups 按逻辑订阅组汇总所有已注册订阅条目。
-	groups map[string][]consumer.RouteBinding
+	groups map[string]*registeredGroup
 	// receiptObserver 为发布方可选的全局回执观察回调。
 	receiptObserver receipt.Observer
 	// sealed 标记注册表是否已冻结，冻结后禁止继续变更。
@@ -33,7 +33,7 @@ func RegisterEvents(declarations ...Declaration) (*Catalog, error) {
 	catalog := &Catalog{
 		registry:     event.NewRegistry(),
 		publications: make(map[string]event.EventDescriptor),
-		groups:       make(map[string][]consumer.RouteBinding),
+		groups:       make(map[string]*registeredGroup),
 	}
 	for _, declaration := range declarations {
 		if declaration == nil {
@@ -61,14 +61,28 @@ func DeclarePublish(descriptor event.EventDescriptor) Declaration {
 	}
 }
 
-// Subscribe 将普通事件绑定到应用逻辑订阅方法；同组复用一个 durable Consumer，
-// subscriptionId（scope）仅表达逻辑职责，不包含实例 Id、部署版本或默认地区副本 Id。
-func Subscribe(group, subscriptionId string, descriptor event.EventDescriptor, handler inbox.TransactionalHandler) Declaration {
-	return SubscribeResult(group, subscriptionId, descriptor, handler.WithResult())
+// SubscriptionGroup 声明共享一个 durable Consumer 的订阅组。同组事件来自同一提供方。
+type SubscriptionGroup struct {
+	// Name 是服务内稳定的组名，扩容或滚动发布时保持不变。
+	Name string
+	// Provider 是上游服务的 service.name，用于定位事件流。来源身份仍由 Subject 和业务校验。
+	Provider string
+	// FetchBatch 控制单次拉取数量。0 使用默认批量，1 收到单条即开始处理。
+	FetchBatch int
 }
 
-// SubscribeResult 将事件绑定到返回结构化 HandlerResult（成功/任务已受理/确定拒绝）的应用回调。
-func SubscribeResult(group, subscriptionId string, descriptor event.EventDescriptor, handler inbox.ResultHandler, caps ...event.SubscriptionCapabilities) Declaration {
+type registeredGroup struct {
+	SubscriptionGroup
+	routes []consumer.RouteBinding
+}
+
+// Subscribe 将普通业务处理器注册到该组。
+func (g SubscriptionGroup) Subscribe(subscriptionId string, descriptor event.EventDescriptor, handler inbox.TransactionalHandler) Declaration {
+	return g.SubscribeResult(subscriptionId, descriptor, handler.WithResult())
+}
+
+// SubscribeResult 注册带业务结果的处理器。subscriptionId 表示独立于部署和实例的业务职责。
+func (g SubscriptionGroup) SubscribeResult(subscriptionId string, descriptor event.EventDescriptor, handler inbox.ResultHandler, caps ...event.SubscriptionCapabilities) Declaration {
 	return func(c *Catalog) error {
 		if handler == nil {
 			return fmt.Errorf("%w: nil result handler for subscription %q", ErrInvalidConfig, subscriptionId)
@@ -83,8 +97,18 @@ func SubscribeResult(group, subscriptionId string, descriptor event.EventDescrip
 		if err := validateConsumerScope(subscriptionId); err != nil {
 			return err
 		}
-		return c.addSubscription(group, subscriptionId, descriptor, handler, capability)
+		return c.addSubscription(g, subscriptionId, descriptor, handler, capability)
 	}
+}
+
+// Subscribe 用于由调用方显式指定 Stream 和 Consumer 的订阅。
+func Subscribe(group, subscriptionId string, descriptor event.EventDescriptor, handler inbox.TransactionalHandler) Declaration {
+	return SubscriptionGroup{Name: group}.Subscribe(subscriptionId, descriptor, handler)
+}
+
+// SubscribeResult 用于由调用方显式指定 Stream 和 Consumer 的带结果订阅。
+func SubscribeResult(group, subscriptionId string, descriptor event.EventDescriptor, handler inbox.ResultHandler, caps ...event.SubscriptionCapabilities) Declaration {
+	return SubscriptionGroup{Name: group}.SubscribeResult(subscriptionId, descriptor, handler, caps...)
 }
 
 // ObserveResults 注册可选的发布方回执观察回调；通用回执归集由框架自动持久完成，业务无需重复实现存储。
@@ -105,26 +129,33 @@ func ObserveResults(observer receipt.Observer) Declaration {
 }
 
 func (c *Catalog) addSubscription(
-	group, subscriptionId string,
+	group SubscriptionGroup, subscriptionId string,
 	descriptor event.EventDescriptor,
 	resultHandler inbox.ResultHandler,
 	caps event.SubscriptionCapabilities,
 ) error {
-	if err := event.ValidateRouteSlot("subscription group", group); err != nil {
+	if err := event.ValidateRouteSlot("subscription group", group.Name); err != nil {
 		return err
 	}
 	if err := c.register(descriptor); err != nil {
 		return err
 	}
-	if err := c.ensureScopeUniqueAcrossGroups(group, subscriptionId); err != nil {
+	if err := c.ensureScopeUniqueAcrossGroups(group.Name, subscriptionId); err != nil {
 		return err
 	}
-	for _, binding := range c.groups[group] {
+	registered := c.groups[group.Name]
+	if registered == nil {
+		registered = &registeredGroup{SubscriptionGroup: group}
+		c.groups[group.Name] = registered
+	} else if registered.SubscriptionGroup != group {
+		return fmt.Errorf("%w: conflicting provider or fetch batch for group %q", ErrInvalidConfig, group.Name)
+	}
+	for _, binding := range registered.routes {
 		if binding.Subscription.EventType == descriptor.EventType {
-			return fmt.Errorf("%w: event %q already subscribed in %q", ErrInvalidConfig, descriptor.EventType, group)
+			return fmt.Errorf("%w: event %q already subscribed in %q", ErrInvalidConfig, descriptor.EventType, group.Name)
 		}
 	}
-	c.groups[group] = append(c.groups[group], consumer.RouteBinding{
+	registered.routes = append(registered.routes, consumer.RouteBinding{
 		Subscription: event.SubscriptionDescriptor{
 			ConsumerScope: subscriptionId,
 			EventType:     descriptor.EventType,
@@ -150,8 +181,8 @@ func (c *Catalog) register(descriptor event.EventDescriptor) error {
 }
 
 func (c *Catalog) ensureScopeUniqueAcrossGroups(group, scope string) error {
-	for otherGroup, bindings := range c.groups {
-		for _, binding := range bindings {
+	for otherGroup, registered := range c.groups {
+		for _, binding := range registered.routes {
 			if binding.Subscription.ConsumerScope == scope && otherGroup != group {
 				return fmt.Errorf("%w: consumer scope %q is already registered", ErrInvalidConfig, scope)
 			}
@@ -171,7 +202,7 @@ func (c *Catalog) groupNames() []string {
 
 // 每个实例只在自己的副本上设置环境，避免污染共享注册表。
 func (c *Catalog) bindings(group, env string) []consumer.RouteBinding {
-	bindings := slices.Clone(c.groups[group])
+	bindings := slices.Clone(c.groups[group].routes)
 	for i := range bindings {
 		bindings[i].AllowedEnv = env
 	}

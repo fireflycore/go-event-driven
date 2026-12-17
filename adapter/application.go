@@ -61,7 +61,7 @@ type PublicationView struct {
 }
 
 // NewApplication 使用服务提供的事务管理器和 NATS 客户端装配事件运行时。
-// 服务禁用事件时跳过构造。数据库和 NATS 连接的生命周期由调用方管理。
+// 数据库和 NATS 连接的生命周期由调用方管理。
 // log 复用服务的 Zap 和 OTel 输出，传入 nil 时不写日志。
 func NewApplication(
 	config ApplicationConfig,

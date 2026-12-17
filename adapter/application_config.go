@@ -7,7 +7,59 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 )
 
-// ApplicationConfig 描述事件和回执绑定。开关、地址和凭证由服务在装配前处理。
+// ReceiptOptions 声明服务使用的回执方向。零值表示不启动回执收发任务。
+type ReceiptOptions struct {
+	// Publish 向原发布方返回消费结果。
+	Publish bool
+	// Receive 归集本服务所发事件的业务回执。
+	Receive bool
+	// FetchBatch 为一次拉取的回执数，0 使用默认批量。
+	FetchBatch int
+}
+
+// Bindings 按 app.env、service.name 和已注册的事件生成预建资源的绑定。
+// 不访问 NATS，也不创建资源。使用自定义资源名时可直接构造 ApplicationConfig。
+func (c *Catalog) Bindings(env, service string, receipts ReceiptOptions) (ApplicationConfig, error) {
+	if err := event.ValidateRouteSlot("env", env); err != nil {
+		return ApplicationConfig{}, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+	}
+	if err := event.ValidateRouteSlot("service.name", service); err != nil {
+		return ApplicationConfig{}, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+	}
+	prefix := "FF_" + strings.ToUpper(env) + "_"
+	name := strings.ToUpper(service)
+	var cfg ApplicationConfig
+	if len(c.publications) > 0 {
+		cfg.Publisher = &PublishConfig{Stream: prefix + name + "_EVENTS"}
+	}
+	if len(c.groups) > 0 {
+		cfg.Subscriptions = make(map[string]SubscriptionConfig, len(c.groups))
+	}
+	for key, group := range c.groups {
+		if err := event.ValidateRouteSlot("provider", group.Provider); err != nil {
+			return ApplicationConfig{}, fmt.Errorf("%w: subscription %q: %w", ErrInvalidConfig, key, err)
+		}
+		cfg.Subscriptions[key] = SubscriptionConfig{
+			Stream:     prefix + strings.ToUpper(group.Provider) + "_EVENTS",
+			Consumer:   name + "_" + strings.ToUpper(key),
+			FetchBatch: group.FetchBatch,
+		}
+	}
+	if receipts.Publish || receipts.Receive {
+		cfg.Receipt = &ReceiptConfig{}
+		if receipts.Publish {
+			cfg.Receipt.PublishStream = prefix + "RECEIPTS"
+		}
+		if receipts.Receive {
+			cfg.Receipt.ReceiveStream = prefix + "RECEIPTS"
+			cfg.Receipt.ReceiveConsumer = name + "_RECEIPTS"
+			cfg.Receipt.FetchBatch = receipts.FetchBatch
+		}
+	}
+	return cfg, nil
+}
+
+// ApplicationConfig 指定已部署的事件和回执资源。连接由调用方注入。
 type ApplicationConfig struct {
 	// HomeRegion 为当前应用所属的权威主地区标识（跨地区单权威模式）。
 	HomeRegion string `json:"home_region,omitempty"`
@@ -90,8 +142,8 @@ func (c ApplicationConfig) validate(catalog *Catalog, identity event.ProducerIde
 		}
 		intakes[intake] = group
 	}
-	for _, bindings := range catalog.groups {
-		for _, binding := range bindings {
+	for _, group := range catalog.groups {
+		for _, binding := range group.routes {
 			scope := binding.Subscription.ConsumerScope
 			if _, exists := intakes[scope]; exists {
 				return fmt.Errorf("%w: intake scope %q conflicts with a handler scope", ErrInvalidConfig, scope)

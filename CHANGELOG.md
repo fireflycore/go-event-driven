@@ -1,10 +1,15 @@
 # 更新记录
 
+## v0.1.1
+
+- 事件和回执绑定由业务代码声明，新增 `SubscriptionGroup` 与 `Catalog.Bindings`，按环境和服务名生成预建 Stream、durable Consumer 及回执绑定。
+- 运行时继续接收调用方生成的 `ApplicationConfig`，配置中心只需提供 `messaging/nats`，不再要求 `messaging/events`。
+
 ## v0.1.0
 
 - `natsx.New(cfg)` 返回单个 `*nats.Conn`。每个服务进程用一套账号和双向 TLS 证书建立一条连接，响应前缀由用户名生成。
 - `adapter.NewApplication` 第四个参数改为服务注入的 `*nats.Conn`。删除角色映射、角色文件和 `NATSRoles()`。同一连接可同时执行事件和回执的收发。
-- 将连接配置迁至 `messaging/nats`，`messaging/events` 保留事件开关和业务绑定。升级前先准备服务账号和回执资源，见[注入示例](README.md#注入-nats-连接)。
+- 将连接配置迁至 `messaging/nats`。事件开关和业务绑定由业务代码及部署资源管理，升级前先准备服务账号和回执资源，见[注入示例](README.md#注入-nats-连接)。
 
 ## v0.0.9
 
