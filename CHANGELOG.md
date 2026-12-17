@@ -1,5 +1,9 @@
 # 更新记录
 
+## v0.1.2
+
+- 将 `go-utils` 升级至 `v0.3.10`，将 `gormx` 升级至 `v1.0.10`。事件协议和绑定方式保持不变。
+
 ## v0.1.1
 
 - 事件和回执绑定由业务代码声明，新增 `SubscriptionGroup` 与 `Catalog.Bindings`，按环境和服务名生成预建 Stream、durable Consumer 及回执绑定。
