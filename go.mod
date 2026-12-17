@@ -4,6 +4,7 @@ go 1.27.3
 
 require (
 	github.com/fireflycore/go-micro v1.7.6
+	github.com/fireflycore/go-utils v0.3.9
 	github.com/fireflycore/gormx v1.0.9
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0

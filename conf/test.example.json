@@ -12,14 +12,19 @@
     "secondary_database": "library_test_b"
   },
   "nats": {
-    "url": "tls://127.0.0.1:4222",
-    "stream": "LIBRARY_TEST_EVENTS",
-    "consumer": "LIBRARY_TEST_SNAPSHOT",
-    "env": "test",
-    "provider_app_id": "test_app",
-    "cert_dir": "certs/nats",
-    "server_name": "localhost",
-    "receipt_stream": "",
-    "receipt_consumer": ""
+    "address": "tls://localhost:4222",
+    "username": "firefly_it",
+    "password": "replace-me",
+    "tls": {
+      "ca_cert": "certs/nats/ca.pem",
+      "client_cert": "certs/nats/service.pem",
+      "client_cert_key": "certs/nats/service-key.pem"
+    },
+    "stream": "FF_IT_M1_EVENTS",
+    "consumer": "FF_IT_M1_SNAPSHOT",
+    "env": "it_m1",
+    "provider_app_id": "firefly_it",
+    "receipt_stream": "FF_IT_M1_RECEIPTS",
+    "receipt_consumer": "FF_IT_M1_RESULTS"
   }
 }

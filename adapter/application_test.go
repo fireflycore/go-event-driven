@@ -3,7 +3,6 @@ package adapter
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-micro/app"
 	"github.com/fireflycore/gormx/tx"
+	"github.com/nats-io/nats.go"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -52,7 +52,10 @@ func TestApplicationRejectsUnsupportedStorage(t *testing.T) {
 	if _, err := NewApplication(cfg, identity, nil, nil, catalog, nil); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("missing transaction manager: %v", err)
 	}
-	application, err := NewApplication(cfg, identity, manager, nil, catalog, nil)
+	if _, err := NewApplication(cfg, identity, manager, nil, catalog, nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("missing NATS connection: %v", err)
+	}
+	application, err := NewApplication(cfg, identity, manager, &nats.Conn{}, catalog, nil)
 	if application != nil || !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), "PostgreSQL") || !strings.Contains(err.Error(), "mysql") {
 		t.Fatalf("expected a storage configuration error at construction, got %v", err)
 	}
@@ -372,22 +375,5 @@ func TestApplicationPublisherCannotPublishSubscribedOnlyEvent(t *testing.T) {
 	}
 	if probe.calls != 1 {
 		t.Fatalf("undeclared event reached persistent outbox: calls=%d", probe.calls)
-	}
-}
-
-func TestApplicationNATSRoles(t *testing.T) {
-	cfg := ApplicationConfig{
-		Publisher: &PublishConfig{Stream: "EVENTS"},
-		Subscriptions: map[string]SubscriptionConfig{
-			"first":  {Stream: "EVENTS", Consumer: "A"},
-			"second": {Stream: "EVENTS", Consumer: "B", Role: "audit"},
-		},
-		Receipt: &ReceiptConfig{
-			PublishStream: "RECEIPTS",
-			ReceiveStream: "RECEIPTS", ReceiveConsumer: "RESULTS", ReceiveRole: "results",
-		},
-	}
-	if got := cfg.NATSRoles(); !slices.Equal(got, []string{"audit", "consumer", "publisher", "results"}) {
-		t.Fatalf("unexpected role list: %v", got)
 	}
 }

@@ -1,5 +1,11 @@
 # 更新记录
 
+## v0.1.0
+
+- `natsx.New(cfg)` 返回单个 `*nats.Conn`。每个服务进程用一套账号和双向 TLS 证书建立一条连接，响应前缀由用户名生成。
+- `adapter.NewApplication` 第四个参数改为服务注入的 `*nats.Conn`。删除角色映射、角色文件和 `NATSRoles()`。同一连接可同时执行事件和回执的收发。
+- 将连接配置迁至 `messaging/nats`，`messaging/events` 保留事件开关和业务绑定。升级前先准备服务账号和回执资源，见[注入示例](README.md#注入-nats-连接)。
+
 ## v0.0.9
 
 - 数据库、事务管理器和消息客户端在构造时校验。底层组件需要通过构造函数创建，调用时传入非空的 `context.Context`。

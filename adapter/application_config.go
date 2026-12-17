@@ -1,9 +1,7 @@
 package adapter
 
 import (
-	"cmp"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/fireflycore/go-event-driven/event"
@@ -15,7 +13,7 @@ type ApplicationConfig struct {
 	HomeRegion string `json:"home_region,omitempty"`
 	// InstanceId 为当前应用运行实例标识（覆盖默认实例名）。
 	InstanceId string `json:"instance_id,omitempty"`
-	// Publisher 为发布侧共享 Outbox 与 Relay 绑定的 Stream/角色配置。
+	// Publisher 为发布侧共享 Outbox 与 Relay 绑定的 Stream 配置。
 	Publisher *PublishConfig `json:"publisher,omitempty"`
 	// Subscriptions 按订阅组名映射预建 Stream 与 durable pull consumer 配置。
 	Subscriptions map[string]SubscriptionConfig `json:"subscriptions,omitempty"`
@@ -27,8 +25,6 @@ type ApplicationConfig struct {
 type PublishConfig struct {
 	// Stream 为发布目标预建 JetStream 名称。
 	Stream string `json:"stream"`
-	// Role 为发布连接使用的 NATS 客户端角色名（默认 publisher）。
-	Role string `json:"role,omitempty"`
 }
 
 // SubscriptionConfig 按订阅组绑定部署资源（预建 Stream 与 durable pull consumer）；
@@ -38,8 +34,6 @@ type SubscriptionConfig struct {
 	Stream string `json:"stream"`
 	// Consumer 为消费组绑定的预建 durable pull consumer 名称。
 	Consumer string `json:"consumer"`
-	// Role 为消费连接使用的 NATS 客户端角色名（默认 consumer）。
-	Role string `json:"role,omitempty"`
 	// IntakeScope 为坏消息或未路由消息隔离归集时使用的稳定作用域标识。
 	IntakeScope string `json:"intake_scope,omitempty"`
 	// FetchBatch 为一次拉取的事件数。0 沿用默认批量，1 收到单条就开始处理。
@@ -50,14 +44,10 @@ type SubscriptionConfig struct {
 type ReceiptConfig struct {
 	// PublishStream 为消费方发送业务执行回执的控制 Stream。
 	PublishStream string `json:"publish_stream,omitempty"`
-	// PublishRole 为回执发送连接使用的角色名（默认复用 publisher）。
-	PublishRole string `json:"publish_role,omitempty"`
 	// ReceiveStream 为发布方接收自身事件回执的预建控制 Stream。
 	ReceiveStream string `json:"receive_stream,omitempty"`
 	// ReceiveConsumer 为发布方接收回执的预建 durable pull consumer 名称。
 	ReceiveConsumer string `json:"receive_consumer,omitempty"`
-	// ReceiveRole 为回执接收连接使用的角色名（默认复用 consumer）。
-	ReceiveRole string `json:"receive_role,omitempty"`
 	// FetchBatch 只控制回执接收，0 沿用默认批量，1 收到单条就开始归集。
 	FetchBatch int `json:"fetch_batch,omitempty"`
 }
@@ -124,25 +114,4 @@ func (c SubscriptionConfig) intakeScope(appId, group string) string {
 		return c.IntakeScope
 	}
 	return appId + "." + group + ".intake"
-}
-
-// NATSRoles 返回本应用需要的连接角色，供服务在启动时一次性创建或复用。
-func (c ApplicationConfig) NATSRoles() []string {
-	var roles []string
-	if c.Publisher != nil {
-		roles = append(roles, cmp.Or(c.Publisher.Role, "publisher"))
-	}
-	for _, sub := range c.Subscriptions {
-		roles = append(roles, cmp.Or(sub.Role, "consumer"))
-	}
-	if r := c.Receipt; r != nil {
-		if r.PublishStream != "" {
-			roles = append(roles, cmp.Or(r.PublishRole, "publisher"))
-		}
-		if r.ReceiveStream != "" {
-			roles = append(roles, cmp.Or(r.ReceiveRole, "consumer"))
-		}
-	}
-	slices.Sort(roles)
-	return slices.Compact(roles)
 }

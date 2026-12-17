@@ -67,19 +67,18 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 		t.Fatalf("new tx manager: %v", err)
 	}
 
-	// 2. 分别用发布凭证与消费凭证建立两条隔离的 NATS JetStream 连接并验证绑定。
+	// 2. 用同一个服务连接验证发布和消费绑定。
 	consAsyncErrs := make(chan error, 8)
-	cfg.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	js := cfg.JetStream(t)
+	js.Conn().SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		select {
 		case consAsyncErrs <- err:
 		default:
 		}
-	}
-	clients := cfg.Clients(t, "publisher", "consumer")
-	pubJS, consJS := clients["publisher"], clients["consumer"]
+	})
 
 	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
-	jsPublisher, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
+	jsPublisher, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
 	}
@@ -87,7 +86,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 		t.Fatalf("publisher VerifyBinding: %v", err)
 	}
 
-	pullConsumer, err := natsjs.NewPullConsumer(consJS, natsjs.DefaultConsumerConfig(cfg.Stream, cfg.Consumer, cfg.Env))
+	pullConsumer, err := natsjs.NewPullConsumer(js, natsjs.DefaultConsumerConfig(cfg.Stream, cfg.Consumer, cfg.Env))
 	if err != nil {
 		t.Fatalf("NewPullConsumer: %v", err)
 	}
@@ -388,7 +387,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 	// 7. 验证消费端最小运行凭证不得越权创建 Consumer（明确收到服务端 Permissions Violation）。
 	deniedCtx, deniedCancel := context.WithTimeout(ctx, 2*time.Second)
 	defer deniedCancel()
-	_, createConsErr := consJS.CreateConsumer(deniedCtx, cfg.Stream, jetstream.ConsumerConfig{
+	_, createConsErr := js.CreateConsumer(deniedCtx, cfg.Stream, jetstream.ConsumerConfig{
 		Durable:   "FF_IT_UNAUTHORIZED_CONSUMER",
 		AckPolicy: jetstream.AckExplicitPolicy,
 	})

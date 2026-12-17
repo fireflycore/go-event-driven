@@ -10,7 +10,7 @@ import (
 
 type settings struct {
 	Postgres *postgresSettings `json:"postgres"`
-	NATS     *natsSettings     `json:"nats"`
+	NATS     *NATSConfig       `json:"nats"`
 }
 
 func loadSettings(t *testing.T) (settings, string) {

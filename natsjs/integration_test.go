@@ -23,14 +23,13 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 	defer cancel()
 
 	asyncErrs := make(chan error, 8)
-	cfg.AsyncErrHook = func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	js := cfg.JetStream(t)
+	js.Conn().SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		select {
 		case asyncErrs <- err:
 		default:
 		}
-	}
-
-	js := cfg.Clients(t, "publisher")["publisher"]
+	})
 
 	prefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
 	pub, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, prefix))

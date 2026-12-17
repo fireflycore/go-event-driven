@@ -15,7 +15,6 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/natsx"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-micro/app"
@@ -64,9 +63,8 @@ func TestRemoteApplicationEventExecutionReceiptRoundTrip(t *testing.T) {
 			"probe": {Stream: natsConfig.Stream, Consumer: natsConfig.Consumer},
 		},
 		Receipt: &ReceiptConfig{
-			PublishStream: natsConfig.ReceiptStream, PublishRole: natsConfig.ReceiptPublishRole,
+			PublishStream: natsConfig.ReceiptStream,
 			ReceiveStream: natsConfig.ReceiptStream, ReceiveConsumer: natsConfig.ReceiptConsumer,
-			ReceiveRole: natsConfig.ReceiptReceiveRole,
 		},
 	})
 	f.start(t, application)
@@ -103,7 +101,6 @@ func TestRemoteApplicationReceiptAcrossDatabases(t *testing.T) {
 		Receipt: &ReceiptConfig{
 			ReceiveStream:   source.nats.ReceiptStream,
 			ReceiveConsumer: source.nats.ReceiptConsumer,
-			ReceiveRole:     source.nats.ReceiptReceiveRole,
 			FetchBatch:      1,
 		},
 	})
@@ -117,7 +114,6 @@ func TestRemoteApplicationReceiptAcrossDatabases(t *testing.T) {
 		},
 		Receipt: &ReceiptConfig{
 			PublishStream: target.nats.ReceiptStream,
-			PublishRole:   target.nats.ReceiptPublishRole,
 		},
 	})
 	target.start(t, executor)
@@ -186,9 +182,8 @@ func TestRemoteApplicationReceiptRetryAndDuplicateAcrossInstances(t *testing.T) 
 			"probe": {Stream: f.nats.Stream, Consumer: f.nats.Consumer},
 		},
 		Receipt: &ReceiptConfig{
-			PublishStream: f.nats.ReceiptStream, PublishRole: f.nats.ReceiptPublishRole,
+			PublishStream: f.nats.ReceiptStream,
 			ReceiveStream: f.nats.ReceiptStream, ReceiveConsumer: f.nats.ReceiptConsumer,
-			ReceiveRole: f.nats.ReceiptReceiveRole,
 		},
 	}
 	first := f.application(t, "receipt-a", catalog, cfg)
@@ -280,7 +275,7 @@ func TestRemoteApplicationReceiptRecoveryAfterRestart(t *testing.T) {
 	f.stop(t, before)
 	consumerConfig := ApplicationConfig{
 		Subscriptions: map[string]SubscriptionConfig{"probe": {Stream: f.nats.Stream, Consumer: f.nats.Consumer}},
-		Receipt:       &ReceiptConfig{PublishStream: f.nats.ReceiptStream, PublishRole: f.nats.ReceiptPublishRole},
+		Receipt:       &ReceiptConfig{PublishStream: f.nats.ReceiptStream},
 	}
 	publisher := f.application(t, "publisher-after", publisherCatalog, publisherConfig)
 	executor := f.application(t, "executor-before", consumerCatalog, consumerConfig)
@@ -298,7 +293,7 @@ func TestRemoteApplicationReceiptRecoveryAfterRestart(t *testing.T) {
 	}
 	f.stop(t, publisher, executor)
 	publisherConfig.Receipt = &ReceiptConfig{
-		ReceiveStream: f.nats.ReceiptStream, ReceiveConsumer: f.nats.ReceiptConsumer, ReceiveRole: f.nats.ReceiptReceiveRole,
+		ReceiveStream: f.nats.ReceiptStream, ReceiveConsumer: f.nats.ReceiptConsumer,
 	}
 	restarted := f.application(t, "publisher-restarted", publisherCatalog, publisherConfig)
 	restartedExecutor := f.application(t, "executor-after", consumerCatalog, consumerConfig)
@@ -319,7 +314,7 @@ type receiptFixture struct {
 	manager      *tx.Manager
 	log          *logger.ServerLogger
 	nats         eventtest.NATSConfig
-	clients      natsx.Clients
+	js           jetstream.JetStream
 	serviceAppId string
 	descriptor   event.EventDescriptor
 }
@@ -352,15 +347,8 @@ func newReceiptFixture(t *testing.T, dbConfig eventtest.PostgresConfig) *receipt
 	if err != nil {
 		t.Fatal(err)
 	}
-	roles := []string{"publisher", "consumer"}
-	if natsConfig.ReceiptPublishRole != "" {
-		roles = append(roles, natsConfig.ReceiptPublishRole)
-	}
-	if natsConfig.ReceiptReceiveRole != "" {
-		roles = append(roles, natsConfig.ReceiptReceiveRole)
-	}
 	return &receiptFixture{
-		clients:      natsConfig.Clients(t, roles...),
+		js:           natsConfig.JetStream(t),
 		ctx:          ctx,
 		db:           db,
 		manager:      manager,
@@ -384,7 +372,7 @@ func (f *receiptFixture) application(t *testing.T, instance string, catalog *Cat
 	application, err := NewApplication(cfg, &app.Config{
 		Id:  f.serviceAppId,
 		Env: f.nats.Env,
-	}, f.manager, f.clients, catalog, f.log)
+	}, f.manager, f.js.Conn(), catalog, f.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,9 +486,8 @@ func (f *receiptFixture) duplicate(t *testing.T, application *Application, event
 	if err != nil {
 		t.Fatal(err)
 	}
-	js := f.clients["publisher"]
 	// A different transport Id bypasses Broker deduplication, exercising the Inbox.
-	ack, err := js.Publish(f.ctx, view.Publication.Subject, view.Publication.EnvelopeBytes,
+	ack, err := f.js.Publish(f.ctx, view.Publication.Subject, view.Publication.EnvelopeBytes,
 		jetstream.WithMsgID("duplicate-"+eventId), jetstream.WithExpectStream(f.nats.Stream))
 	if err != nil {
 		t.Fatal(err)
@@ -510,8 +497,7 @@ func (f *receiptFixture) duplicate(t *testing.T, application *Application, event
 
 func (f *receiptFixture) waitTransportAck(t *testing.T, sequence uint64) {
 	t.Helper()
-	js := f.clients["consumer"]
-	consumer, err := js.Consumer(f.ctx, f.nats.Stream, f.nats.Consumer)
+	consumer, err := f.js.Consumer(f.ctx, f.nats.Stream, f.nats.Consumer)
 	if err != nil {
 		t.Fatal(err)
 	}

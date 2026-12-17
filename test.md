@@ -38,27 +38,13 @@ go-event-driven/
       client-key.pem
     certs/nats/
       ca.pem
-      publisher.pem
-      publisher-key.pem
-      publisher.json
-      consumer.pem
-      consumer-key.pem
-      consumer.json
+      service.pem
+      service-key.pem
 ```
 
-配置格式见 [conf/test.example.json](conf/test.example.json)。证书路径和 `nats.cert_dir` 相对配置文件所在目录。PostgreSQL 不使用 TLS 时删除 `postgres.tls`；NATS 用例由测试端通过 `natsx.New` 建立双向 TLS 连接，再向事件组件注入客户端。
+配置见 [conf/test.example.json](conf/test.example.json)。证书路径相对测试配置文件所在目录。PostgreSQL 未启用 TLS 时删除 `postgres.tls`。NATS 使用双向 TLS，`nats.username` 和 `nats.password` 来自同一个测试服务账号。`_INBOX.<username>` 由 `natsx.New` 自动设置。
 
-NATS 角色 JSON 提供账号及该角色允许使用的 Reply Inbox 前缀：
-
-```json
-{
-  "user": "test_publisher",
-  "password": "replace-me",
-  "inbox_prefix": "_INBOX.test_publisher"
-}
-```
-
-`consumer.json` 使用对应消费账号。预先准备 `nats.stream` / `nats.consumer` 指定的 JetStream 对象，Subject 和权限须匹配 `env`、`provider_app_id`；例如示例配置对应 `evt.test.test_app.>`。消费对象使用显式 ACK 和持续重投。发布 ACL 用例要求发布账号能够发布和查询绑定，但不能创建 Stream。
+测试账号需要 `core.<env>.>` 请求应答、事件和回执发布以及绑定对象的 INFO、NEXT、ACK 权限。Stream 和 Consumer 预先创建，运行账号无创建权限。
 
 ## 运行集成测试
 
@@ -71,15 +57,15 @@ go test -tags=integration -race -p=1 -count=1 -v ./...
 | --- | --- |
 | `entity`、`relay`、`inbox`、`quarantine` | `postgres`，一个数据库 |
 | `outbox` | `postgres`，另需不同的 `secondary_database` |
-| `natsjs` | `nats`，仅 publisher 角色 |
-| `consumer`、`adapter` | `postgres` 和 NATS 发布/消费角色 |
+| `natsx`、`natsjs` | `nats`，服务账号 |
+| `consumer`、`adapter` | `postgres` 和 NATS 服务账号 |
 | `adapter` 的 `TestRemoteApplicationReceiptAcrossDatabases` | 在回执配置基础上另需 `postgres.secondary_database`，必须与 `postgres.database` 不同 |
 
 数据库账号需有创建/删除测试 schema、建表和读写权限；测试只清理自己创建的 schema。测试在隔离 schema 中按 `entity.Models()` 执行 GORM AutoMigrate，覆盖实体主键、索引、状态约束、审计外键和重复初始化保留数据。测试不自动部署数据库或消息服务。
 
 回执闭环另需填写 `nats.receipt_stream`、`nats.receipt_consumer`，预建独立控制 Stream，Subject 为 `rcpt.<env>.<provider_app_id>`。事件和回执 Stream 均使用 Limits 保留策略、DiscardNew；两个 durable pull consumer 使用显式 ACK、`MaxDeliver=-1`，测试期间不自动过期。
 
-默认复用 publisher/consumer；使用独立角色时，配置 `receipt_publish_role` / `receipt_receive_role`，并在同一 NATS 证书目录放置 `<角色>.pem`、`<角色>-key.pem`、`<角色>.json`。发送角色需要控制 Subject 发布及对应 Stream INFO 权限，接收角色需要对应 Stream/Consumer INFO、NEXT、ACK 和自身 Inbox 权限；运行账号不需要创建或修改资源的权限。
+[TestSharedConnection](natsx/client_integration_test.go) 通过同一连接查询 JetStream、订阅普通主题、发送两次请求，核验应答地址使用服务前缀且相互独立。
 
 `TestApplicationBorrowsNATSOnFailure` 验证外部客户端在装配和预检失败后仍然可用。多实例测试让同一服务的两个事件实例共享连接，停止第一个实例后继续由第二个实例接收和确认消息。
 

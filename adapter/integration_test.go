@@ -94,16 +94,15 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 
 	srvLog := logger.NewServerLogger(zap.NewNop())
 
-	// 4. 连接真实 NATS JetStream（发布者 + 消费者独立 mTLS/最小 ACL 账号）。
-	clients := cfg.Clients(t, "publisher", "consumer")
-	pubJS, consJS := clients["publisher"], clients["consumer"]
+	// 4. 以同一个服务账号连接 JetStream，发布和消费共用连接。
+	js := cfg.JetStream(t)
 
 	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
-	natsPub, err := natsjs.NewPublisher(pubJS, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
+	natsPub, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
 	}
-	pullCons, err := natsjs.NewPullConsumer(consJS, natsjs.DefaultConsumerConfig(cfg.Stream, cfg.Consumer, cfg.Env))
+	pullCons, err := natsjs.NewPullConsumer(js, natsjs.DefaultConsumerConfig(cfg.Stream, cfg.Consumer, cfg.Env))
 	if err != nil {
 		t.Fatalf("NewPullConsumer: %v", err)
 	}
@@ -504,7 +503,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		}
 	}
 
-	// 11. 优雅停机：所有 Worker 退出后，Cleanup 按 LIFO 逆序关闭指标与 NATS 连接。
+	// 11. 优雅停机：所有 Worker 退出后，清理指标并保留服务的共享连接。
 	stopCtx, stopCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer stopCancel()
 	if err := rt.Stop(stopCtx); err != nil {
@@ -513,7 +512,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	if rt.Status().State != adapter.StateStopped {
 		t.Fatalf("expected StateStopped after Stop, got %+v", rt.Status())
 	}
-	if pubJS.Conn().IsClosed() || consJS.Conn().IsClosed() {
-		t.Fatal("runtime closed shared NATS connections")
+	if js.Conn().IsClosed() {
+		t.Fatal("runtime closed shared NATS connection")
 	}
 }

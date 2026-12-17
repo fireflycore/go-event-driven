@@ -12,18 +12,19 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/natsjs"
-	"github.com/fireflycore/go-event-driven/natsx"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-event-driven/relay"
 	"github.com/fireflycore/go-micro/logger"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func (a *Application) assemble(
 	config ApplicationConfig,
 	identity event.ProducerIdentity,
-	clients natsx.Clients,
+	nc *nats.Conn,
 	catalog *Catalog,
 	log *logger.ServerLogger,
 	extra []RuntimeOption,
@@ -35,10 +36,10 @@ func (a *Application) assemble(
 	if err := entity.ValidateDialect(db.Dialector.Name()); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	for _, role := range config.NATSRoles() {
-		if clients[role] == nil {
-			return fmt.Errorf("%w: missing NATS client for role %q", ErrInvalidConfig, role)
-		}
+	// JetStream 仅包装服务连接，发布、所有订阅组和回执收发共享同一个客户端。
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return fmt.Errorf("init JetStream: %w", err)
 	}
 
 	a.queue, err = outbox.NewQueue(a.txManager)
@@ -63,7 +64,6 @@ func (a *Application) assemble(
 	var publisher *natsjs.Publisher
 	var wakeup *outbox.WakeupSignal
 	if config.Publisher != nil {
-		js := clients[cmp.Or(config.Publisher.Role, "publisher")]
 		prefix := "evt." + identity.Env + "." + identity.ServiceAppId + "."
 		publisher, err = natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(config.Publisher.Stream, prefix))
 		if err != nil {
@@ -94,7 +94,6 @@ func (a *Application) assemble(
 		ExecutorRegion:   identity.HomeRegion,
 	}
 	if config.Receipt != nil && config.Receipt.PublishStream != "" {
-		js := clients[cmp.Or(config.Receipt.PublishRole, "publisher")]
 		prefix := receipt.SubjectPrefix + "." + identity.Env + "."
 		rcptPub, err := natsjs.NewReceiptPublisher(js, natsjs.DefaultPublisherConfig(config.Receipt.PublishStream, prefix))
 		if err != nil {
@@ -116,7 +115,6 @@ func (a *Application) assemble(
 		receiptOpts.NotifyRelay = receiptWakeup.Notify
 	}
 	if config.Receipt != nil && config.Receipt.ReceiveStream != "" {
-		js := clients[cmp.Or(config.Receipt.ReceiveRole, "consumer")]
 		rcptPull, err := natsjs.NewPullConsumer(js,
 			natsjs.DefaultConsumerConfig(config.Receipt.ReceiveStream, config.Receipt.ReceiveConsumer, identity.Env))
 		if err != nil {
@@ -147,7 +145,6 @@ func (a *Application) assemble(
 		metricsConfig.InboxCounter = a.inbox
 		for _, group := range groups {
 			subscription := config.Subscriptions[group]
-			js := clients[cmp.Or(subscription.Role, "consumer")]
 			pull, err := natsjs.NewPullConsumer(js, natsjs.DefaultConsumerConfig(subscription.Stream, subscription.Consumer, identity.Env))
 			if err != nil {
 				return err

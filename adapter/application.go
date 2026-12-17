@@ -10,12 +10,12 @@ import (
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
-	"github.com/fireflycore/go-event-driven/natsx"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-micro/app"
 	"github.com/fireflycore/go-micro/logger"
 	"github.com/fireflycore/gormx/tx"
+	"github.com/nats-io/nats.go"
 )
 
 // Application 统一持有一个应用的内部事件发布、订阅、回执闭环、故障恢复、查询端口和生命周期。
@@ -67,7 +67,7 @@ func NewApplication(
 	config ApplicationConfig,
 	appConfig *app.Config,
 	manager *tx.Manager,
-	clients natsx.Clients,
+	nc *nats.Conn,
 	catalog *Catalog,
 	log *logger.ServerLogger,
 	options ...RuntimeOption,
@@ -84,8 +84,11 @@ func NewApplication(
 	if manager == nil {
 		return nil, fmt.Errorf("%w: application requires a transaction manager", ErrInvalidConfig)
 	}
+	if nc == nil {
+		return nil, fmt.Errorf("%w: application requires a NATS connection", ErrInvalidConfig)
+	}
 	a := &Application{txManager: manager, publications: catalog.publications}
-	if err := a.assemble(config, identity, clients, catalog, log, options); err != nil {
+	if err := a.assemble(config, identity, nc, catalog, log, options); err != nil {
 		return nil, err
 	}
 	return a, nil

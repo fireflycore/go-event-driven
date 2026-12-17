@@ -15,7 +15,7 @@ Firefly 内部事件总线 Go SDK，专注**事件发布 → 业务执行 → �
 - `consumer/`：共享进度拉取运行器、心跳续期、确认边界及隔离接管。
 - `reconcile/` 提供可选的完整快照对账和周期修复，复用业务本地事务。
 - `quarantine/`：毒消息与重试耗尽持久化隔离及受控重驱命令审计。
-- `natsx/` 在服务启动时按角色建立 NATS 连接，供普通 NATS 和 JetStream 使用方共享。
+- `natsx/` 在服务启动时建立一条 NATS 连接，供普通 NATS 和 JetStream 使用方共享。
 - `natsjs/` 使用已注入的 JetStream 客户端核验预建的 Stream 和 Consumer，负责发布、拉取与确认。
 - `entity/`：7 张事件、执行、回执与隔离表的 GORM 实体及统一 `Models()` 注册入口，主键、索引、状态约束和审计外键由实体标签声明。
 - `adapter/` 提供应用注册与装配、`Publish` / `WaitReceipt` / `QueryPublication` / `QueryExecutions`、配置结构和[多实例示例](adapter/component_example_test.go)。
@@ -51,42 +51,69 @@ if err != nil {
 
 ### 注入 NATS 连接
 
-服务在组合根管理开关和连接，事件库只接收已建立的客户端。已有的 `messaging/events` 配置可直接解码到下面的结构体，原来的 `enabled`、`url`、`cert_dir` 和事件绑定字段都保留在同一层。
+每个服务一个运行账号，每个进程创建一条 `*nats.Conn`。普通 NATS 订阅、请求应答、事件发布、各订阅组和回执都能并发使用这条连接。不同订阅组使用各自的 durable Consumer，多副本复用同一个组的消费进度。
 
-```go
-type EventConfig struct {
-    // Enabled 控制服务是否装配事件组件。
-    Enabled bool `json:"enabled"`
-    // Config 保存 NATS 服务地址、证书目录等连接参数。
-    natsx.Config
-    // ApplicationConfig 只描述事件、订阅和回执绑定。
-    adapter.ApplicationConfig
-}
+`messaging/nats` 由服务启动时解密读取。`tls` 填本机证书路径，地址需匹配服务端证书。生产配置使用加密版本。
 
-// NewNATSClients 作为 Wire provider 返回清理函数。
-func NewNATSClients(cfg EventConfig) (natsx.Clients, func(), error) {
-    if !cfg.Enabled {
-        return nil, func() {}, nil
-    }
-    clients, err := natsx.New(&cfg.Config, cfg.NATSRoles()...)
-    if err != nil {
-        return nil, nil, err
-    }
-    return clients, clients.Close, nil
+```json
+{
+  "address": "tls://nats:4222",
+  "username": "fulfillment",
+  "password": "replace-me",
+  "tls": {
+    "ca_cert": "certs/nats/ca.pem",
+    "client_cert": "certs/nats/service.pem",
+    "client_cert_key": "certs/nats/service-key.pem"
+  }
 }
 ```
 
-上述服务只在启用事件时使用 NATS。如果还要提供其他 NATS 能力，服务可以合并所有使用方需要的角色，统一调用一次 `natsx.New`。每个角色只建立一条连接。默认发布和发送回执用 `publisher`，订阅和接收回执用 `consumer`。需要独立权限时，分别配置 `role`、`publish_role` 和 `receive_role`。
-
-`natsx.New` 使用双向 TLS，证书目录包含 `ca.pem` 和各角色的 `<role>.json`、`<role>.pem`、`<role>-key.pem`。通过 `clients[role].Conn()` 可直接使用原生 NATS 连接。服务已有 JetStream 客户端时，可直接传入 `natsx.Clients{"publisher": pubJS, "consumer": subJS}`。仅由连接所有者执行关闭。
+`natsx.New` 自动使用 `_INBOX.<username>` 接收协议应答。应用可以直接使用已有连接，也可以用下面的 Wire provider 创建连接。
 
 ```go
-// 在事件 provider 中接收上述 clients 和服务已有的事务管理器。
+func NewNATS(cfg *natsx.Config) (*nats.Conn, func(), error) {
+    if cfg == nil {
+        return nil, func() {}, nil
+    }
+    nc, err := natsx.New(cfg)
+    if err != nil {
+        return nil, nil, err
+    }
+    return nc, nc.Close, nil
+}
+```
+
+`messaging/events` 只控制事件运行时。下面的服务消费订单事件，发布履约事件，同时收发业务回执。
+
+```json
+{
+  "enabled": true,
+  "publisher": {"stream": "FF_PROD_FULFILLMENT"},
+  "subscriptions": {
+    "dispatch": {"stream": "FF_PROD_ORDER", "consumer": "FULFILLMENT_DISPATCH"}
+  },
+  "receipt": {
+    "publish_stream": "FF_PROD_RECEIPTS",
+    "receive_stream": "FF_PROD_RECEIPTS",
+    "receive_consumer": "FULFILLMENT_RECEIPTS"
+  }
+}
+```
+
+```go
+type EventConfig struct {
+    Enabled bool `json:"enabled"`
+    adapter.ApplicationConfig
+}
+```
+
+```go
+// 在事件 provider 中接收上述 nc 和服务已有的事务管理器。
 if !cfg.Enabled {
     return nil, nil
 }
 catalog, err := adapter.RegisterEvents(
-    adapter.DeclarePublish(orderCreatedDesc),
+    adapter.DeclarePublish(dispatchedDesc),
     adapter.SubscribeResult("dispatch", "fulfillment.dispatch", orderCreatedDesc, dispatchHandler),
     adapter.ObserveResults(func(ctx context.Context, r *receipt.Envelope) {
         // 可选通知。回执已由框架持久化。
@@ -95,7 +122,7 @@ catalog, err := adapter.RegisterEvents(
 if err != nil {
     return nil, err
 }
-return adapter.NewApplication(cfg.ApplicationConfig, appConfig, txMgr, clients, catalog, serverLogger)
+return adapter.NewApplication(cfg.ApplicationConfig, appConfig, txMgr, nc, catalog, serverLogger)
 ```
 
 `NewApplication` 成功后即可使用查询端口。它不读证书、不建立或关闭 NATS 连接。缺少必要的客户端时，构造返回 `adapter.ErrInvalidConfig`。服务的 Wire 入口返回清理函数，在 `main` 中装配成功后立即 `defer cleanup()`，保证各使用方退出后再释放连接。如果后续 provider 装配失败，Wire 也会调用已注册的清理函数。
@@ -193,7 +220,7 @@ worker := reconcile.Worker{
     RunOnce:  repo.ReconcileBatch,
     OnError:  reportError,
 }
-appEvents, err := adapter.NewApplication(cfg, appConfig, manager, clients, catalog, log,
+appEvents, err := adapter.NewApplication(cfg, appConfig, manager, nc, catalog, log,
     adapter.WithWorker("projection.reconcile", worker),
 )
 ```
@@ -212,7 +239,7 @@ appEvents, err := adapter.NewApplication(cfg, appConfig, manager, clients, catal
 
 ## 在 go-layout 中按需接入
 
-模板默认从 `database/postgres` 读取 PostgreSQL 配置。普通服务可以只使用 `gormx/tx`。采用事件的服务在 `internal/conf` 额外读取 `messaging/events`，在 `internal/data` 一并注册业务表和事件表，并向仓储和 `NewApplication` 注入同一个 `*tx.Manager`。NATS 连接由服务创建并作为 `natsx.Clients` 注入。
+模板默认从 `database/postgres` 读取 PostgreSQL 配置。普通服务可以只使用 `gormx/tx`。采用事件的服务在 `internal/conf` 额外读取 `messaging/events`，在 `internal/data` 一并注册业务表和事件表，并向仓储和 `NewApplication` 注入同一个 `*tx.Manager`。NATS 连接由服务创建并作为 `*nats.Conn` 注入。
 
 ### 同一服务既发布又订阅
 
@@ -235,7 +262,7 @@ catalog, err := adapter.RegisterEvents(
 if err != nil {
     return nil, err
 }
-e.app, err = adapter.NewApplication(cfg, appConfig, manager, clients, catalog, log)
+e.app, err = adapter.NewApplication(cfg, appConfig, manager, nc, catalog, log)
 if err != nil {
     return nil, err
 }

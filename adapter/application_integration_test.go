@@ -13,7 +13,6 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/inbox"
 	"github.com/fireflycore/go-event-driven/internal/testutil/eventtest"
-	"github.com/fireflycore/go-event-driven/natsx"
 	"github.com/fireflycore/go-event-driven/outbox"
 	"github.com/fireflycore/go-micro/app"
 	"github.com/fireflycore/gormx/tx"
@@ -89,8 +88,8 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 		},
 	}
 	identity := &app.Config{Id: nats.ProviderAppId, Env: nats.Env}
-	clients := nats.Clients(t, cfg.NATSRoles()...)
-	application, err := adapter.NewApplication(cfg, identity, manager, clients, catalog, nil)
+	nc := nats.Connect(t)
+	application, err := adapter.NewApplication(cfg, identity, manager, nc, catalog, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +167,8 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("application did not stop cleanly")
 	}
-	for role, client := range clients {
-		if err := client.Conn().FlushTimeout(time.Second); err != nil {
-			t.Fatalf("shared client %s unavailable after stop: %v", role, err)
-		}
+	if err := nc.FlushTimeout(time.Second); err != nil {
+		t.Fatalf("shared connection unavailable after stop: %v", err)
 	}
 }
 
@@ -191,23 +188,15 @@ func TestApplicationBorrowsNATSOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := &app.Config{Id: cfg.ProviderAppId, Env: cfg.Env}
-	bindings := adapter.ApplicationConfig{Publisher: &adapter.PublishConfig{Stream: cfg.Stream, Role: "shared"}}
-	owner := cfg.Clients(t, "publisher", "publisher")
-	if len(owner) != 1 {
-		t.Fatalf("unexpected connection count: %d", len(owner))
-	}
-	if _, err := adapter.NewApplication(bindings, identity, manager, owner, catalog, nil); !errors.Is(err, adapter.ErrInvalidConfig) {
-		t.Fatalf("missing injected role: %v", err)
-	}
-	// 服务已有的客户端可以直接以业务角色名注入，无需对应角色的证书文件。
-	js := owner["publisher"]
-	clients := natsx.Clients{"shared": js}
-	if _, err := adapter.NewApplication(bindings, identity, manager, clients, catalog, nil,
+	bindings := adapter.ApplicationConfig{Publisher: &adapter.PublishConfig{Stream: cfg.Stream}}
+	js := cfg.JetStream(t)
+	nc := js.Conn()
+	if _, err := adapter.NewApplication(bindings, identity, manager, nc, catalog, nil,
 		adapter.WithPrecheck("publisher", func(context.Context) error { return nil })); !errors.Is(err, adapter.ErrDuplicateName) {
 		t.Fatalf("assembly: %v", err)
 	}
 	failed := errors.New("business table unavailable")
-	application, err := adapter.NewApplication(bindings, identity, manager, clients, catalog, nil,
+	application, err := adapter.NewApplication(bindings, identity, manager, nc, catalog, nil,
 		adapter.WithPrecheck("tables", func(context.Context) error { return failed }))
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +212,7 @@ func TestApplicationBorrowsNATSOnFailure(t *testing.T) {
 	if err := js.Conn().FlushTimeout(time.Second); err != nil {
 		t.Fatalf("shared core NATS connection unavailable: %v", err)
 	}
-	owner.Close()
+	nc.Close()
 	if !js.Conn().IsClosed() {
 		t.Fatal("connection owner failed to close NATS")
 	}

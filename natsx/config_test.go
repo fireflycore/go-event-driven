@@ -2,51 +2,33 @@ package natsx
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/fireflycore/go-utils/tlsx"
 )
 
-func TestConfigAndCredentialsValidation(t *testing.T) {
-	dir := t.TempDir()
-	credsPath := filepath.Join(dir, "publisher.json")
-	if err := os.WriteFile(credsPath, []byte(`{"user":"firefly_it_publisher","password":"secret","inbox_prefix":"_INBOX.firefly_it_publisher"}`), 0o600); err != nil {
-		t.Fatalf("write creds: %v", err)
+func TestNewRejectsInvalidConfig(t *testing.T) {
+	if _, err := New(nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil config: %v", err)
 	}
-	creds, err := LoadCredentialsFile(credsPath)
-	if err != nil {
-		t.Fatalf("LoadCredentialsFile failed: %v", err)
-	}
-	if creds.User != "firefly_it_publisher" || creds.InboxPrefix != "_INBOX.firefly_it_publisher" {
-		t.Fatalf("unexpected creds: %+v", creds)
-	}
-
-	// 拒绝通用 _INBOX 与明文 nats:// 协议。
-	badInbox := Credentials{
-		User:        "u",
-		Password:    "p",
-		InboxPrefix: "_INBOX",
-	}
-	if err := badInbox.Validate(); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("expected ErrInvalidConfig for generic _INBOX, got %v", err)
-	}
-
-	for _, cfg := range []*Config{
-		nil,
-		{URL: "nats://localhost:4222", CertDir: dir},
-		{URL: "tls://localhost:4222"},
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"empty account", Config{Address: "tls://local:4222"}, "username"},
+		{"unsafe inbox", Config{Username: "app.*", Password: "p"}, "username"},
+		{"plaintext", Config{Address: "nats://local:4222", Username: "app", Password: "p"}, "tls://"},
+		{"embedded credentials", Config{Address: "tls://other:p@local:4222", Username: "app", Password: "p"}, "tls://"},
+		{"mixed cluster", Config{Address: "tls://one:4222,nats://two:4222", Username: "app", Password: "p"}, "tls://"},
+		{"missing TLS", Config{Address: "tls://local:4222", Username: "app", Password: "p"}, "mutual TLS"},
+		{"partial TLS", Config{Address: "tls://local:4222", Username: "app", Password: "p", Tls: &tlsx.TLS{CaCert: "ca.pem"}}, "mutual TLS"},
 	} {
-		if _, err := New(cfg, "publisher"); !errors.Is(err, ErrInvalidConfig) {
-			t.Fatalf("invalid connection config: %v", err)
-		}
-	}
-	cfg := &Config{URL: "tls://localhost:4222", CertDir: dir}
-	for _, roles := range [][]string{nil, {""}, {"../../secret"}, {"missing"}} {
-		if _, err := New(cfg, roles...); !errors.Is(err, ErrInvalidConfig) {
-			t.Fatalf("roles %q: %v", roles, err)
-		}
-	}
-	if _, err := New(cfg, "publisher"); err == nil {
-		t.Fatal("accepted missing client certificate and CA")
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := New(&tc.cfg); !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 	}
 }
