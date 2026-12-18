@@ -33,6 +33,7 @@ import (
 
 tables := append(businessModels, eventEntity.Models()...)
 postgresConfig.WithTables(tables)
+postgresConfig.WithLoggerIgnoreFiles(eventEntity.LoggerIgnoreFiles())
 postgresConfig.DisableForeignKeyConstraintWhenMigrating = false
 postgresConfig.WithAutoMigrate(false)
 postgres, err := gormx.NewPostgres(postgresConfig)
@@ -46,6 +47,15 @@ if err != nil {
 ```
 
 数据库的创建、配置和关闭由应用负责。将业务仓储使用的同一个 `*tx.Manager` 传给 `adapter.NewApplication` 即可。事件库通过 `manager.DB` 复用应用的 GORM 配置、日志和插件，通过 `manager.TxDB(txCtx)` 在当前事务内写入业务关联的事件记录。应用已通过 Wire 提供事务管理器时，直接注入已有实例。
+
+`eventEntity.LoggerIgnoreFiles()` 返回 Outbox 领取与统计、Inbox 统计、回执领取、隔离重试领取与统计的来源文件。服务可按需注册这些文件，过滤普通成功 SQL 日志。发送确认、回执写入等业务操作仍保留日志，慢 SQL 和错误按原级别输出。从 `gormx v1.1.1` 起，请将原有 `logger_ignore_files` 配置迁移到数据层。
+
+业务侧还有定时查询时，可将查询放到独立文件，合并列表后一次注册。
+
+```go
+files := append(eventEntity.LoggerIgnoreFiles(), "internal/data/background_poll.go")
+postgresConfig.WithLoggerIgnoreFiles(files)
+```
 
 首次建表或结构调整由应用在受控初始化流程中开启 `WithAutoMigrate(true)`；普通启动关闭自动建表。`WithTables` 设置完整集合，多库实体应合并后调用一次。库本身不执行 SQL 迁移，不维护迁移版本表，也不提供表结构校验 API；`NewApplication` 不执行表结构门控。数据库约束在写入时生效。
 

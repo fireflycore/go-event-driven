@@ -64,10 +64,3 @@ func (s *Store) ListCommands(ctx context.Context, quarantineId string) ([]Comman
 	}
 	return records, nil
 }
-
-// CountOpen 统计未解决的已隔离记录数。
-func (s *Store) CountOpen(ctx context.Context) (int64, error) {
-	var count int64
-	err := s.db.WithContext(ctx).Model(&Record{}).Where("status IN ('QUARANTINED','RETRYING')").Count(&count).Error
-	return count, err
-}

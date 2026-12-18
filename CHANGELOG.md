@@ -1,5 +1,10 @@
 # 更新记录
 
+## v0.1.3
+
+- 新增 `entity.LoggerIgnoreFiles()`，供业务数据层按需过滤事件轮询和定时统计的普通成功 SQL 日志。
+- 将 `gormx` 升级至 `v1.1.1`。原有 `logger_ignore_files` 配置请改为在创建数据库连接前调用 `WithLoggerIgnoreFiles` 注册。
+
 ## v0.1.2
 
 - 将 `go-utils` 升级至 `v0.3.10`，将 `gormx` 升级至 `v1.0.10`。事件协议和绑定方式保持不变。

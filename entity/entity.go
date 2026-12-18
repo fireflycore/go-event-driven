@@ -16,3 +16,14 @@ func ValidateDialect(dialect string) error {
 func Models() []any {
 	return []any{&Outbox{}, &Inbox{}, &ExecutionAttempt{}, &ReceiptOutbox{}, &ReceiptReceived{}, &Quarantine{}, &QuarantineCommand{}}
 }
+
+// LoggerIgnoreFiles 返回事件轮询和定时统计的 SQL 来源，供应用按需合并后交给 WithLoggerIgnoreFiles。
+// 使用包目录和文件名匹配本地源码、模块缓存和裁剪后的路径。
+func LoggerIgnoreFiles() []string {
+	return []string{
+		"outbox/event_poll.go",
+		"inbox/event_poll.go",
+		"receipt/event_poll.go",
+		"quarantine/event_poll.go",
+	}
+}
