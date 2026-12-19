@@ -39,7 +39,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 
 	sqlDB := eventtest.OpenPostgres(t, cfg, schemaName)
 	gormDB := eventtest.InitializeSchema(t, sqlDB)
-	txMgr, err := tx.NewManager(gormDB)
+	tx, err := tx.NewManager(gormDB)
 	if err != nil {
 		t.Fatalf("new tx manager: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 
 	wakeup := outbox.NewWakeupSignal()
 	store, err := outbox.NewStore(
-		txMgr,
+		tx,
 		builder,
 		outbox.WithNotifier(wakeup),
 		outbox.WithClock(nowFn),
@@ -86,7 +86,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 		t.Fatalf("new outbox store: %v", err)
 	}
 	queue, err := outbox.NewQueue(
-		txMgr,
+		tx,
 		outbox.WithQueueClock(nowFn),
 	)
 	if err != nil {
@@ -134,7 +134,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build: %v", err)
 		}
-		if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
+		if err := tx.InTx(ctx, func(txCtx context.Context) error {
 			return store.AppendPrepared(txCtx, prepared)
 		}); err != nil {
 			t.Fatalf("InTx append: %v", err)
@@ -171,7 +171,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 	// 2. 并发双 Worker SKIP LOCKED 抢占，零重复领取。
 	t.Run("concurrent ClaimBatch skips locked rows without duplicates", func(t *testing.T) {
 		for i := 1; i <= 10; i++ {
-			if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
+			if err := tx.InTx(ctx, func(txCtx context.Context) error {
 				return store.Append(
 					txCtx,
 					"lhdht.user.disabled.v1",
@@ -222,7 +222,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 	// 3. CAS Fencing 冲突：旧所有者租约过期被 B 接管并标 SENT，旧所有者回写失败/成功均被拒绝。
 	t.Run("stale owner CAS fencing rejected after lease takeover", func(t *testing.T) {
 		var targetId string
-		if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
+		if err := tx.InTx(ctx, func(txCtx context.Context) error {
 			id, err := event.NewEventId()
 			if err != nil {
 				return err
@@ -297,7 +297,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 				name: "u-sending",
 			},
 		} {
-			if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
+			if err := tx.InTx(ctx, func(txCtx context.Context) error {
 				id, err := event.NewEventId()
 				if err != nil {
 					return err

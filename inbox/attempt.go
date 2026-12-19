@@ -13,8 +13,8 @@ import (
 
 // AttemptTracker 使用 gormx 独立短事务持久领取与尝试，业务回滚不抹去执行归因。
 type AttemptTracker struct {
-	// txMgr 在业务事务外独立登记领取和失败结果。
-	txMgr TxExecutor
+	// tx 在业务事务外独立登记领取和失败结果。
+	tx TxExecutor
 	// executorInstance 记录本次实际执行的服务实例。
 	executorInstance string
 	// executorRegion 记录该实例所在地区。
@@ -43,7 +43,7 @@ func NewAttemptTracker(manager TxExecutor, executorInstance, executorRegion stri
 		return nil, ErrNilTxExecutor
 	}
 	return &AttemptTracker{
-		txMgr:            manager,
+		tx:               manager,
 		executorInstance: executorInstance,
 		executorRegion:   executorRegion,
 		now:              time.Now,
@@ -95,8 +95,8 @@ func (t *AttemptTracker) ClaimExecution(ctx context.Context, scope, eventId, eve
 		lease = 30 * time.Second
 	}
 	claim := &ExecutionClaim{StartedAt: t.now().UTC()}
-	err := t.txMgr.InRootTx(ctx, func(txCtx context.Context) error {
-		db, err := t.txMgr.TxDB(txCtx)
+	err := t.tx.InRootTx(ctx, func(txCtx context.Context) error {
+		db, err := t.tx.TxDB(txCtx)
 		if err != nil {
 			return err
 		}
@@ -189,8 +189,8 @@ func finishAttemptInTx(db *gorm.DB, claim *ExecutionClaim, status AttemptStatus,
 
 // RecordAttemptFailure 仅更新仍未完成的本次尝试，提交结果未明时绝不覆盖实际已成功提交的结果。
 func (t *AttemptTracker) RecordAttemptFailure(ctx context.Context, claim *ExecutionClaim, uncertain bool, cause error) error {
-	return t.txMgr.InRootTx(ctx, func(txCtx context.Context) error {
-		db, err := t.txMgr.TxDB(txCtx)
+	return t.tx.InRootTx(ctx, func(txCtx context.Context) error {
+		db, err := t.tx.TxDB(txCtx)
 		if err != nil {
 			return err
 		}

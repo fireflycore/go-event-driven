@@ -74,7 +74,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		t.Fatalf("create projection table: %v", err)
 	}
 
-	txMgr, err := tx.NewManager(gormDB)
+	tx, err := tx.NewManager(gormDB)
 	if err != nil {
 		t.Fatalf("new tx manager: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 	}
 
 	qStore, err := quarantine.NewStore(
-		txMgr,
+		tx,
 		quarantine.WithStoreClock(nowFn),
 	)
 	if err != nil {
@@ -125,7 +125,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 	runner, err := consumer.NewRunner(
 		noopSource{},
 		reg,
-		txMgr,
+		tx,
 		consumer.Config{
 			BatchSize:      4,
 			FetchMaxWait:   time.Second,
@@ -152,7 +152,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 						return errors.New("simulated business downstream bug")
 					}
 					applyExecCount.Add(1)
-					txDB, err := txMgr.TxDB(txCtx)
+					txDB, err := tx.TxDB(txCtx)
 					if err != nil {
 						return err
 					}
@@ -208,8 +208,8 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			originRef: "it_m1:FF_IT_M1_EVENTS:1:899",
 		}
 		rollback := errors.New("outer rollback")
-		err = txMgr.InTx(ctx, func(txCtx context.Context) error {
-			db, err := txMgr.TxDB(txCtx)
+		err = tx.InTx(ctx, func(txCtx context.Context) error {
+			db, err := tx.TxDB(txCtx)
 			if err != nil {
 				return err
 			}
@@ -576,7 +576,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		legacy, err := consumer.NewRunner(noopSource{}, reg, txMgr, consumer.DefaultConfig(), []consumer.RouteBinding{
+		legacy, err := consumer.NewRunner(noopSource{}, reg, tx, consumer.DefaultConfig(), []consumer.RouteBinding{
 			{
 				Subscription: event.SubscriptionDescriptor{
 					ConsumerScope: "authz.user_projection",

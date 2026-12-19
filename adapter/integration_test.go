@@ -133,12 +133,12 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		t.Fatalf("NewBuilder: %v", err)
 	}
 
-	txMgr, err := tx.NewManager(gormDB)
+	tx, err := tx.NewManager(gormDB)
 	if err != nil {
 		t.Fatalf("tx.NewManager: %v", err)
 	}
 	wakeup := outbox.NewWakeupSignal()
-	rawOutbox, err := outbox.NewStore(txMgr, builder, outbox.WithNotifier(wakeup))
+	rawOutbox, err := outbox.NewStore(tx, builder, outbox.WithNotifier(wakeup))
 	if err != nil {
 		t.Fatalf("outbox.NewStore: %v", err)
 	}
@@ -151,11 +151,11 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		t.Fatalf("NewOutboxAdapter: %v", err)
 	}
 
-	queue, err := outbox.NewQueue(txMgr)
+	queue, err := outbox.NewQueue(tx)
 	if err != nil {
 		t.Fatalf("outbox.NewQueue: %v", err)
 	}
-	qStore, err := quarantine.NewStore(txMgr)
+	qStore, err := quarantine.NewStore(tx)
 	if err != nil {
 		t.Fatalf("quarantine.NewStore: %v", err)
 	}
@@ -214,9 +214,9 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		consumerScope,
 		func(txCtx context.Context, env *event.Envelope) error {
 			// 验证经过 WrapTransactionalHandler 包装后，gormx/tx 活跃事务句柄仍然完整可用。
-			txDB, err := txMgr.TxDB(txCtx)
+			txDB, err := tx.TxDB(txCtx)
 			if err != nil {
-				return fmt.Errorf("txMgr.TxDB failed inside traced handler: %w", err)
+				return fmt.Errorf("tx.TxDB failed inside traced handler: %w", err)
 			}
 			var payload struct {
 				Status string `json:"status"`
@@ -270,7 +270,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	consRunner, err := consumer.NewRunner(
 		pullCons,
 		reg,
-		txMgr,
+		tx,
 		consumer.Config{
 			BatchSize:      16,
 			FetchMaxWait:   500 * time.Millisecond,
@@ -357,7 +357,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 		},
 	})
 
-	err = txMgr.InTx(rpcCtx, func(txCtx context.Context) error {
+	err = tx.InTx(rpcCtx, func(txCtx context.Context) error {
 		return bridgedOutbox.Append(
 			txCtx,
 			eventType,

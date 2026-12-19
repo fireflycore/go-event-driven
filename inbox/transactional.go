@@ -147,8 +147,8 @@ func WithLeaseDuration(d time.Duration) ProcessorOption {
 // - 正常成功在同事务落盘 SUCCEEDED + 待发回执，提交确认成功后才允许调用方 ACK；
 // - 提交结果未明通过 tx.IsCommitUncertain 暴露，不伪造业务失败。
 type TransactionalProcessor struct {
-	// txMgr 为共享同一数据库连接池的 gormx 本地事务执行器。
-	txMgr TxExecutor
+	// tx 为共享同一数据库连接池的 gormx 本地事务执行器。
+	tx TxExecutor
 	// consumerScope 为当前逻辑订阅的稳定职责标识（subscription_id）。
 	consumerScope string
 	// now 为领取、尝试记录及最终回执提供同一时钟。
@@ -163,7 +163,7 @@ type TransactionalProcessor struct {
 
 // NewTransactionalProcessor 创建绑定稳定逻辑职责 Id（consumer_scope）的事务型 Inbox 处理器。
 func NewTransactionalProcessor(
-	txMgr TxExecutor,
+	tx TxExecutor,
 	consumerScope string,
 	opts ...ProcessorOption,
 ) (*TransactionalProcessor, error) {
@@ -171,7 +171,7 @@ func NewTransactionalProcessor(
 		return nil, fmt.Errorf("%w: %q", ErrInvalidConsumerScope, consumerScope)
 	}
 	p := &TransactionalProcessor{
-		txMgr:         txMgr,
+		tx:            tx,
 		consumerScope: consumerScope,
 		now:           time.Now,
 		lease:         30 * time.Second,
@@ -182,7 +182,7 @@ func NewTransactionalProcessor(
 		}
 	}
 	var err error
-	p.attempts, err = NewAttemptTracker(txMgr, p.receiptOpts.ExecutorInstance, p.receiptOpts.ExecutorRegion)
+	p.attempts, err = NewAttemptTracker(tx, p.receiptOpts.ExecutorInstance, p.receiptOpts.ExecutorRegion)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelop
 	if handler == nil {
 		return result, ErrNilHandler
 	}
-	if err := RequireNoTransaction(ctx, p.txMgr); err != nil {
+	if err := RequireNoTransaction(ctx, p.tx); err != nil {
 		return result, err
 	}
 	if err := event.ValidateEnvelope(env); err != nil {
@@ -287,8 +287,8 @@ func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelop
 		}
 	}()
 
-	retErr = p.txMgr.InRootTx(ctx, func(txCtx context.Context) error {
-		db, err := p.txMgr.TxDB(txCtx)
+	retErr = p.tx.InRootTx(ctx, func(txCtx context.Context) error {
+		db, err := p.tx.TxDB(txCtx)
 		if err != nil {
 			return err
 		}
@@ -300,7 +300,7 @@ func (p *TransactionalProcessor) process(ctx context.Context, env *event.Envelop
 			return ErrStaleClaim
 		}
 		var handlerRes event.HandlerResult
-		handlerErr := p.txMgr.InSavePoint(txCtx, func(scopeCtx context.Context) error {
+		handlerErr := p.tx.InSavePoint(txCtx, func(scopeCtx context.Context) error {
 			var err error
 			handlerRes, err = handler(scopeCtx, env)
 			if err != nil {
@@ -370,7 +370,7 @@ func (p *TransactionalProcessor) RecordQuarantinedInTx(ctx context.Context, env 
 	if err := event.ValidateEnvelope(env); err != nil {
 		return err
 	}
-	db, err := p.txMgr.TxDB(ctx)
+	db, err := p.tx.TxDB(ctx)
 	if err != nil {
 		return err
 	}
@@ -459,7 +459,7 @@ func (p *TransactionalProcessor) appendReceiptInTx(
 	}
 	if p.receiptOpts.NotifyRelay != nil {
 		notify := p.receiptOpts.NotifyRelay
-		return p.txMgr.RegisterAfterCommit(txCtx, func(context.Context) { notify() })
+		return p.tx.RegisterAfterCommit(txCtx, func(context.Context) { notify() })
 	}
 	return nil
 }

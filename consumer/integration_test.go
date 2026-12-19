@@ -62,7 +62,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 		t.Fatalf("create projection table: %v", err)
 	}
 
-	txMgr, err := tx.NewManager(gormDB)
+	tx, err := tx.NewManager(gormDB)
 	if err != nil {
 		t.Fatalf("new tx manager: %v", err)
 	}
@@ -132,14 +132,14 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 
 	wakeup := outbox.NewWakeupSignal()
 	outboxStore, err := outbox.NewStore(
-		txMgr,
+		tx,
 		builder,
 		outbox.WithNotifier(wakeup),
 	)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	queue, err := outbox.NewQueue(txMgr)
+	queue, err := outbox.NewQueue(tx)
 	if err != nil {
 		t.Fatalf("NewQueue: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 	runner, err := consumer.NewRunner(
 		pullConsumer,
 		reg,
-		txMgr,
+		tx,
 		consumer.Config{
 			BatchSize:      16,
 			FetchMaxWait:   500 * time.Millisecond,
@@ -213,7 +213,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					txDB, err := txMgr.TxDB(txCtx)
+					txDB, err := tx.TxDB(txCtx)
 					if err != nil {
 						return err
 					}
@@ -283,7 +283,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 		UserId: targetAggId,
 		Status: "disabled_v12",
 	})
-	if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
+	if err := tx.InTx(ctx, func(txCtx context.Context) error {
 		return outboxStore.Append(
 			txCtx,
 			"it.user.snapshot_updated.v1",
@@ -308,7 +308,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 		UserId: targetAggId,
 		Status: "active_v11_stale",
 	})
-	if err := txMgr.InTx(ctx, func(txCtx context.Context) error {
+	if err := tx.InTx(ctx, func(txCtx context.Context) error {
 		return outboxStore.Append(
 			txCtx,
 			"it.user.snapshot_updated.v1",
@@ -340,7 +340,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 	}
 
 	// 6. 验证 R10 事务 Inbox 重复投递幂等与非 SUCCEEDED / 跨模式冲突保护。
-	proc, err := inbox.NewTransactionalProcessor(txMgr, "e2e.user_projection")
+	proc, err := inbox.NewTransactionalProcessor(tx, "e2e.user_projection")
 	if err != nil {
 		t.Fatalf("NewTransactionalProcessor: %v", err)
 	}

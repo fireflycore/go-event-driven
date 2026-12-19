@@ -18,7 +18,7 @@ func (r *Runner) ProcessDelivery(ctx context.Context, d Delivery) error {
 	if d == nil {
 		return nil
 	}
-	if err := inbox.RequireNoTransaction(ctx, r.txMgr); err != nil {
+	if err := inbox.RequireNoTransaction(ctx, r.tx); err != nil {
 		return err
 	}
 	interval, _, err := r.deliveryTiming(ctx)

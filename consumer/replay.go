@@ -12,7 +12,7 @@ import (
 // ReplayQuarantined 使用原事件标识重新执行事务型订阅。
 // 只有解码失败或未匹配订阅的接收记录，才允许按审计命令切换到指定订阅。
 func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) (err error) {
-	if err := inbox.RequireNoTransaction(ctx, r.txMgr); err != nil {
+	if err := inbox.RequireNoTransaction(ctx, r.tx); err != nil {
 		return err
 	}
 	parts, err := event.ParseSubject(rec.Subject)

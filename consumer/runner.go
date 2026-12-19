@@ -16,8 +16,8 @@ import (
 type Runner struct {
 	// source 为拉取消息的 JetStream PullConsumer 抽象源。
 	source Source
-	// txMgr 为独占根事务边界的 gormx 本地事务执行器。
-	txMgr inbox.TxExecutor
+	// tx 为独占根事务边界的 gormx 本地事务执行器。
+	tx inbox.TxExecutor
 	// cfg 为拉取批次、超时与重试退避配置。
 	cfg Config
 	// routes 按事件类型映射已编译的逻辑订阅路由。
@@ -41,7 +41,7 @@ type Runner struct {
 func NewRunner(
 	source Source,
 	registry *event.Registry,
-	txMgr inbox.TxExecutor,
+	tx inbox.TxExecutor,
 	cfg Config,
 	bindings []RouteBinding,
 	opts ...RunnerOption,
@@ -52,7 +52,7 @@ func NewRunner(
 	if registry == nil {
 		return nil, ErrNilRegistry
 	}
-	if txMgr == nil {
+	if tx == nil {
 		return nil, ErrNilTxExecutor
 	}
 	cfg = cfg.withDefaults()
@@ -65,7 +65,7 @@ func NewRunner(
 
 	r := &Runner{
 		source: source,
-		txMgr:  txMgr,
+		tx:     tx,
 		cfg:    cfg,
 		routes: make(map[string]*compiledRoute, len(bindings)),
 		now:    time.Now,
@@ -84,7 +84,7 @@ func NewRunner(
 			return nil, err
 		}
 		var err error
-		r.intake, err = inbox.NewTransactionalProcessor(txMgr, r.quarantineCfg.DefaultScope, processorOpts...)
+		r.intake, err = inbox.NewTransactionalProcessor(tx, r.quarantineCfg.DefaultScope, processorOpts...)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +110,7 @@ func NewRunner(
 			return nil, fmt.Errorf("%w: %q", ErrDuplicateBinding, desc.EventType)
 		}
 
-		proc, err := inbox.NewTransactionalProcessor(txMgr, b.Subscription.ConsumerScope, processorOpts...)
+		proc, err := inbox.NewTransactionalProcessor(tx, b.Subscription.ConsumerScope, processorOpts...)
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +128,7 @@ func NewRunner(
 // Run 持续拉取并处理消息直到 ctx 取消。
 // 取消后不再拉取新批次，已进入处理的单条消息在 GracePeriod 内完成事务与 ACK。
 func (r *Runner) Run(ctx context.Context) error {
-	if err := inbox.RequireNoTransaction(ctx, r.txMgr); err != nil {
+	if err := inbox.RequireNoTransaction(ctx, r.tx); err != nil {
 		return err
 	}
 	if _, _, err := r.deliveryTiming(ctx); err != nil {
@@ -153,7 +153,7 @@ func (r *Runner) ProcessOnce(ctx context.Context) (int, error) {
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
-	if err := inbox.RequireNoTransaction(ctx, r.txMgr); err != nil {
+	if err := inbox.RequireNoTransaction(ctx, r.tx); err != nil {
 		return 0, err
 	}
 	interval, maxWait, err := r.deliveryTiming(ctx)

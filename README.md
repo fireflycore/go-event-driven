@@ -41,17 +41,17 @@ postgres, err := gormx.NewPostgres(postgresConfig)
 if err != nil {
     return nil, err
 }
-txMgr, err := tx.NewManager(postgres.DB)
+tx, err := tx.NewManager(postgres.DB)
 if err != nil {
     return nil, err
 }
 ```
 
-数据库的创建、配置和关闭由应用负责。将业务仓储使用的同一个 `*tx.Manager` 传给 `adapter.NewApplication` 即可。事件库通过 `manager.DB` 复用应用的 GORM 配置、日志和插件，通过 `manager.TxDB(txCtx)` 在当前事务内写入业务关联的事件记录。应用已通过 Wire 提供事务管理器时，直接注入已有实例。
+数据库的创建、配置和关闭由应用负责。将业务仓储使用的同一个 `*tx.Manager` 传给 `adapter.NewApplication` 即可。事件库通过 `tx.DB` 复用应用的 GORM 配置、日志和插件，通过 `tx.TxDB(txCtx)` 在当前事务内写入业务关联的事件记录。使用 Wire 时，业务用例可绑定 `tx.Transaction`。事件运行时直接接收同一个 `*tx.Manager`。
 
 `eventEntity.LoggerIgnoreFiles()` 返回 Outbox 领取与统计、Inbox 统计、回执领取、隔离重试领取与统计的来源文件。服务可按需注册这些文件，过滤普通成功 SQL 日志。发送确认、回执写入等业务操作仍保留日志，慢 SQL 和错误按原级别输出。从 `gormx v1.1.1` 起，请将原有 `logger_ignore_files` 配置迁移到数据层。
 
-从 `gormx v1.1.2` 起，SQL 子 Span 与日志共用上述过滤规则。开启 `WithSQLSpan(true)` 后，仅在已有且正在记录的父 Span 下生成 SQL 子 Span。需要连接池指标时，应用在建连后调用 `gormx.RegisterPoolMetrics`，关闭池前注销。事件库复用应用的连接池，无需重复注册。
+从 `gormx v1.1.2` 起，SQL 子 Span 与日志共用上述过滤规则。开启 `WithSQLSpan(true)` 后，仅在已有且正在记录的父 Span 下生成 SQL 子 Span。从 `gormx v1.1.3` 起，应用可以使用 `gormx.NewPostgresWithCleanup` 按需注册连接池指标并返回清理函数。事件库复用应用的连接池，无需重复注册。
 
 业务侧还有定时查询时，可将查询放到独立文件，合并列表后一次注册。
 
@@ -116,7 +116,7 @@ bindings, err := catalog.Bindings(
 if err != nil {
     return nil, err
 }
-return adapter.NewApplication(bindings, appConfig, txMgr, nc, catalog, serverLogger)
+return adapter.NewApplication(bindings, appConfig, tx, nc, catalog, serverLogger)
 ```
 
 `Bindings` 只生成本地装配参数，不访问 NATS，也不创建 Stream 或 Consumer。以上示例会生成 `FF_<ENV>_FULFILLMENT_EVENTS`、`FF_<ENV>_ORDER_EVENTS`、`FULFILLMENT_DISPATCH`、`FF_<ENV>_RECEIPTS` 和 `FULFILLMENT_RECEIPTS`。部署工具负责预建这些资源，应用启动时负责核对资源覆盖和消费能力。
