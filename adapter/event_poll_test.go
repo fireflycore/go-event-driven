@@ -15,6 +15,9 @@ import (
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/gormx/logger"
 	"github.com/fireflycore/gormx/tx"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -35,6 +38,7 @@ func TestEventPollLoggerIgnoreFiles(t *testing.T) {
 	sqlLogger := logger.NewLogger(logger.Config{
 		Config:      gormlogger.Config{LogLevel: gormlogger.Info},
 		IgnoreFiles: entity.LoggerIgnoreFiles(),
+		SQLSpan:     true,
 	}, func(context.Context) logger.LogIdentity {
 		logs++
 		return logger.LogIdentity{}
@@ -64,7 +68,11 @@ func TestEventPollLoggerIgnoreFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx := t.Context()
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	defer tp.Shutdown(context.Background())
+	ctx, parent := tp.Tracer("test").Start(t.Context(), "event")
+	defer parent.End()
 	if _, err := events.ClaimBatch(ctx, 64, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -83,8 +91,8 @@ func TestEventPollLoggerIgnoreFiles(t *testing.T) {
 	if _, err := recovery.CountOpen(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if queries != 6 || logs != 0 {
-		t.Fatalf("polling executed %d queries and emitted %d logs, want 6 and 0", queries, logs)
+	if queries != 6 || logs != 0 || len(recorder.Started()) != 1 {
+		t.Fatalf("polling: queries=%d logs=%d child spans=%d, want 6, 0, 0", queries, logs, len(recorder.Started())-1)
 	}
 
 	store, err := receipt.NewReceiverStore(orm)
@@ -97,5 +105,9 @@ func TestEventPollLoggerIgnoreFiles(t *testing.T) {
 	queryErr = errors.New("poll failed")
 	if _, err := receipts.ClaimBatch(ctx, 32, time.Minute, time.Now()); !errors.Is(err, queryErr) || logs != 2 {
 		t.Fatalf("failed poll: err=%v, logs=%d, want 2 logs", err, logs)
+	}
+	spans := recorder.Ended()
+	if len(spans) != 2 || spans[0].Status().Code == codes.Error || spans[1].Status().Code != codes.Error {
+		t.Fatal("expected one successful receipt lookup span and one failed poll span")
 	}
 }

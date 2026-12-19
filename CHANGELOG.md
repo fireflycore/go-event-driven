@@ -1,5 +1,10 @@
 # 更新记录
 
+## v0.1.4
+
+- 将 `gormx` 升级至 `v1.1.2`。服务开启 SQL 子 Span 后，`entity.LoggerIgnoreFiles()` 同时过滤事件轮询和定时统计的普通成功日志与子 Span，慢 SQL 和错误仍按日志级别记录。
+- `gormx` 已移除 `otelgorm`。需要保留 SQL 子 Span 或连接池指标的服务，请在数据层分别调用 `WithSQLSpan` 和 `RegisterPoolMetrics`。事件协议和事务行为保持不变。
+
 ## v0.1.3
 
 - 新增 `entity.LoggerIgnoreFiles()`，供业务数据层按需过滤事件轮询和定时统计的普通成功 SQL 日志。
