@@ -47,7 +47,7 @@ if err != nil {
 }
 ```
 
-数据库的创建、配置和关闭由应用负责。将业务仓储使用的同一个 `*tx.Manager` 传给 `adapter.NewApplication` 即可。事件库通过 `tx.DB` 复用应用的 GORM 配置、日志和插件，通过 `tx.TxDB(txCtx)` 在当前事务内写入业务关联的事件记录。使用 Wire 时，业务用例可绑定 `tx.Transaction`。事件运行时直接接收同一个 `*tx.Manager`。
+数据库的创建、配置和关闭由应用负责。将业务仓储使用的同一个 `*tx.Manager` 传给 `adapter.NewApplication` 即可。事件库通过 `tx.DB` 复用应用的 GORM 配置、日志和插件，通过 `tx.TxDB(txCtx)` 在当前事务内写入业务关联的事件记录。使用 Wire 时，服务可通过 `NewTransaction` 将同一实例作为 `tx.Transaction` 注入业务用例。
 
 `eventEntity.LoggerIgnoreFiles()` 返回 Outbox 领取与统计、Inbox 统计、回执领取、隔离重试领取与统计的来源文件。服务可按需注册这些文件，过滤普通成功 SQL 日志。发送确认、回执写入等业务操作仍保留日志，慢 SQL 和错误按原级别输出。从 `gormx v1.1.1` 起，请将原有 `logger_ignore_files` 配置迁移到数据层。
 
