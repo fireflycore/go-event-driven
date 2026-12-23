@@ -16,12 +16,9 @@ import (
 func TestPlainPayloadAndJSONWireContract(t *testing.T) {
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "sample.user.disabled.v1",
-		Domain:       "user",
-		EventName:    "disabled",
-		MajorVersion: 1,
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "sample.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +50,7 @@ func TestPlainPayloadAndJSONWireContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			payload := bytes.Clone(original)
 			extensions := map[string]string{"region": "cn"}
-			prepared, err := builder.Build("sample.user.disabled.v1", payload, event.BuildInput{
+			prepared, err := builder.Build("sample.user.v1.disabled", payload, event.BuildInput{
 				Scope: event.TenantScope("t1"),
 				Aggregate: event.AggregateRef{
 					Type:    "user",
@@ -93,7 +90,7 @@ func TestPlainPayloadAndJSONWireContract(t *testing.T) {
 				}
 			}
 			// SNAPSHOT 描述符绑定核验仍严格拒绝 0 版本，APPEND_FACT 则允许 0 版本。
-			desc, err := reg.LookupByEventType("sample.user.disabled.v1")
+			desc, err := reg.LookupByEventType("sample.user.v1.disabled")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -137,26 +134,22 @@ func TestUUIDv7Validation(t *testing.T) {
 
 func TestSubjectBuildParseAndInjectionDefense(t *testing.T) {
 	validTenant := event.SubjectParts{
-		Env:           "it_m1",
-		ProviderAppId: "firefly_it",
-		Domain:        "user",
-		EventName:     "disabled",
-		MajorVersion:  1,
-		Scope:         event.TenantScope("tenant-001"),
+		Env:       "it_m1",
+		EventType: "lhdht.user.v1.disabled",
+		Scope:     event.TenantScope("tenant-001"),
 	}
 	sub, err := event.BuildSubject(validTenant)
 	if err != nil {
 		t.Fatalf("BuildSubject tenant failed: %v", err)
 	}
-	if want := "evt.it_m1.firefly_it.user.disabled.v1.tenant-001"; sub != want {
+	if want := "evt.it_m1.lhdht.user.v1.disabled.tenant-001"; sub != want {
 		t.Fatalf("got %q, want %q", sub, want)
 	}
 	parsed, err := event.ParseSubject(sub)
 	if err != nil {
 		t.Fatalf("ParseSubject failed: %v", err)
 	}
-	if parsed.Env != "it_m1" || parsed.ProviderAppId != "firefly_it" || parsed.Domain != "user" ||
-		parsed.EventName != "disabled" || parsed.MajorVersion != 1 || parsed.Scope.IsGlobal() ||
+	if parsed.Env != "it_m1" || parsed.EventType != "lhdht.user.v1.disabled" || parsed.Scope.IsGlobal() ||
 		parsed.Scope.TenantId() != "tenant-001" {
 		t.Fatalf("unexpected parsed subject: %+v", parsed)
 	}
@@ -167,7 +160,7 @@ func TestSubjectBuildParseAndInjectionDefense(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildSubject global failed: %v", err)
 	}
-	if want := "evt.it_m1.firefly_it.user.disabled.v1._global"; globalSub != want {
+	if want := "evt.it_m1.lhdht.user.v1.disabled._global"; globalSub != want {
 		t.Fatalf("got %q, want %q", globalSub, want)
 	}
 	parsedGlobal, err := event.ParseSubject(globalSub)
@@ -198,16 +191,18 @@ func TestSubjectBuildParseAndInjectionDefense(t *testing.T) {
 	// 槽位注入点号、通配符、空白与非法版本拒绝。
 	badSubjects := []string{
 		"",
-		"evt.it_m1.firefly_it.user.disabled.v1", // 6 槽位
-		"evt.it_m1.firefly_it.user.disabled.v1.t1.extra", // 8 槽位
-		"msg.it_m1.firefly_it.user.disabled.v1.t1",       // 非 evt 前缀
-		"evt.it_m1.firefly_it.user.*.v1.t1",              // 通配符 *
-		"evt.it_m1.firefly_it.user.>.v1.t1",              // 通配符 >
-		"evt.it_m1.firefly_it.user.disabled.v0.t1",       // v0 非法
-		"evt.it_m1.firefly_it.user.disabled.v01.t1",      // 前导零非法
-		"evt.it_m1.firefly_it.user.disabled.1.t1",        // 缺少 v 前缀
-		"evt.it m1.firefly_it.user.disabled.v1.t1",       // 含空白
-		"evt.it_m1.firefly_it.user.disabled.v1.global",   // global 非合法租户
+		"evt.it_m1.lhdht.user.v1.disabled", // 6 槽位
+		"evt.it_m1.lhdht.user.v1.disabled.t1.extra",    // 8 槽位
+		"msg.it_m1.lhdht.user.v1.disabled.t1",          // 非 evt 前缀
+		"evt.it_m1.lhdht.user.v1.*.t1",                 // 通配符 *
+		"evt.it_m1.lhdht.user.v1.>.t1",                 // 通配符 >
+		"evt.it_m1.lhdht.user.disabled.v1.t1",          // 旧版路由
+		"evt.it_m1.lhdht.user.v4294967296.disabled.t1", // 超过 uint32
+		"evt.it_m1.lhdht.user.v0.disabled.t1",          // v0 非法
+		"evt.it_m1.lhdht.user.v01.disabled.t1",         // 前导零非法
+		"evt.it_m1.lhdht.user.1.disabled.t1",           // 缺少 v 前缀
+		"evt.it m1.lhdht.user.v1.disabled.t1",          // 含空白
+		"evt.it_m1.lhdht.user.v1.disabled.global",      // global 非合法租户
 	}
 	for _, raw := range badSubjects {
 		if _, err := event.ParseSubject(raw); !errors.Is(err, event.ErrInvalidSubject) {
@@ -218,10 +213,71 @@ func TestSubjectBuildParseAndInjectionDefense(t *testing.T) {
 	// 槽位自身包含点号/通配符/空白。
 	for _, badSlot := range []string{"a.b", "a*", "a>", "a b", "Upper", "_lead"} {
 		p := validTenant
-		p.Domain = badSlot
+		p.EventType = "lhdht." + badSlot + ".v1.disabled"
 		if _, err := event.BuildSubject(p); !errors.Is(err, event.ErrInvalidSubject) {
 			t.Fatalf("BuildSubject with bad domain %q expected ErrInvalidSubject, got %v", badSlot, err)
 		}
+	}
+}
+
+// 同一契约跨部署时保持订阅主题，回执仍能按当次发布方寻址。
+func TestContractRouteIndependentOfSourceAppId(t *testing.T) {
+	desc := event.EventDescriptor{
+		EventType:   "lhdht.app.v2.authorization_changed",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
+	}
+	reg := event.NewRegistry()
+	if err := reg.Register(desc); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"app_first", "app_second"} {
+		builder, err := event.NewBuilder(event.ProducerIdentity{Env: "prod", ServiceAppId: source}, reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared, err := builder.Build(desc.EventType, []byte("snapshot"), event.BuildInput{
+			Scope:     event.TenantScope("tenant"),
+			Aggregate: event.AggregateRef{Type: "app_authorization", Id: "a:b", Version: 1},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prepared.Subject != "evt.prod.lhdht.app.v2.authorization_changed.tenant" ||
+			prepared.Envelope.SourceAppId != source || prepared.Envelope.PayloadVersion != "v2" {
+			t.Fatalf("unexpected contract or identity: %s, %+v", prepared.Subject, prepared.Envelope)
+		}
+		if err := event.ValidateEnvelopeBinding(prepared.Envelope, desc, prepared.Subject); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestEnvelopeContractVersion(t *testing.T) {
+	id, err := event.NewEventId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := event.Envelope{
+		EventId: id, EventType: "lhdht.app.v2.authorization_changed",
+		SpecVersion: event.SpecVersionV1, SourceAppId: "app",
+		AggregateType: "app_authorization", AggregateId: "a:b", AggregateVersion: 7,
+		OccurredAtMs: time.Now().UnixMilli(),
+	}
+	if err := event.ValidateEnvelope(&env); err != nil {
+		t.Fatalf("omitted payload version: %v", err)
+	}
+	env.PayloadVersion = "v1"
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := event.UnmarshalEnvelope(raw); !errors.Is(err, event.ErrEnvelopeMismatch) {
+		t.Errorf("conflicting payload version: %v", err)
+	}
+	env.EventType = "lhdht.app.authorization_changed"
+	if _, err := event.MarshalEnvelope(&env); !errors.Is(err, event.ErrInvalidDescriptor) {
+		t.Errorf("missing contract version: %v", err)
 	}
 }
 
@@ -229,10 +285,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 	reg := event.NewRegistry()
 
 	snapshotDesc := event.EventDescriptor{
-		EventType:            "lhdht.user.disabled.v1",
-		MajorVersion:         1,
-		Domain:               "user",
-		EventName:            "disabled",
+		EventType:            "lhdht.user.v1.disabled",
 		Semantics:            event.SemanticsSnapshot,
 		ScopePolicy:          event.ScopePolicyTenantOnly,
 		AggregateType:        "app_user",
@@ -254,40 +307,28 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 		t.Fatalf("expected ErrDescriptorConflict on event_type, got %v", err)
 	}
 
-	// 不同事件类型映射到相同 (domain, event_name, major_version) 路由必须拒绝。
-	conflictRoute := snapshotDesc
-	conflictRoute.EventType = "other.user.disabled.v1"
-	if err := reg.Register(conflictRoute); !errors.Is(err, event.ErrDescriptorConflict) {
-		t.Fatalf("expected ErrDescriptorConflict on route, got %v", err)
+	// 完整命名空间参与路由，其他产品的同名事件可以独立注册。
+	other := snapshotDesc
+	other.EventType = "other.user.v1.disabled"
+	if err := reg.Register(other); err != nil {
+		t.Fatal(err)
 	}
 
-	// 路由与 event_type 不一致、版本 0、缺失 ScopePolicy 必须拒绝。
+	// 非法版本、缺少产品名、缺失 ScopePolicy 必须拒绝。
 	invalidDescs := []event.EventDescriptor{
 		{
-
-			EventType:    "lhdht.user.updated.v1",
-			MajorVersion: 0,
-			Domain:       "user",
-			EventName:    "updated",
-			Semantics:    event.SemanticsSnapshot,
-			ScopePolicy:  event.ScopePolicyTenantOnly,
+			EventType:   "lhdht.user.v0.updated",
+			Semantics:   event.SemanticsSnapshot,
+			ScopePolicy: event.ScopePolicyTenantOnly,
 		},
 		{
-
-			EventType:    "lhdht.user.created.v1",
-			MajorVersion: 1,
-			Domain:       "user",
-			EventName:    "updated",
-			Semantics:    event.SemanticsSnapshot,
-			ScopePolicy:  event.ScopePolicyTenantOnly,
+			EventType:   "user.v1.created",
+			Semantics:   event.SemanticsSnapshot,
+			ScopePolicy: event.ScopePolicyTenantOnly,
 		},
 		{
-
-			EventType:    "lhdht.user.updated.v1",
-			MajorVersion: 1,
-			Domain:       "user",
-			EventName:    "updated",
-			Semantics:    event.SemanticsSnapshot,
+			EventType: "lhdht.user.v1.updated",
+			Semantics: event.SemanticsSnapshot,
 		},
 	}
 	for _, d := range invalidDescs {
@@ -298,22 +339,16 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 
 	// 注册 DELTA 与 INVALIDATION 描述（保留语义描述，订阅门控由 ValidateSubscription 把关）。
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.role.grant_changed.v1",
-		MajorVersion: 1,
-		Domain:       "role",
-		EventName:    "grant_changed",
-		Semantics:    event.SemanticsDelta,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "lhdht.role.v1.grant_changed",
+		Semantics:   event.SemanticsDelta,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register delta descriptor failed: %v", err)
 	}
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.policy.invalidated.v1",
-		MajorVersion: 1,
-		Domain:       "policy",
-		EventName:    "invalidated",
-		Semantics:    event.SemanticsInvalidation,
-		ScopePolicy:  event.ScopePolicyAny,
+		EventType:   "lhdht.policy.v1.invalidated",
+		Semantics:   event.SemanticsInvalidation,
+		ScopePolicy: event.ScopePolicyAny,
 	}); err != nil {
 		t.Fatalf("register invalidation descriptor failed: %v", err)
 	}
@@ -321,7 +356,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 	// 1. SNAPSHOT + TRANSACTIONAL + MaxDeliver=-1（M1 首批可用路径）通过。
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
 		ConsumerScope: "authz.user_projection",
-		EventType:     "lhdht.user.disabled.v1",
+		EventType:     "lhdht.user.v1.disabled",
 		HandlerMode:   event.HandlerModeTransactional,
 		Capabilities: event.SubscriptionCapabilities{
 			MaxDeliver: -1,
@@ -333,7 +368,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 	// 2. DELTA 缺少缺口恢复能力时拒绝；声明后允许。
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
 		ConsumerScope: "authz.role_delta",
-		EventType:     "lhdht.role.grant_changed.v1",
+		EventType:     "lhdht.role.v1.grant_changed",
 		HandlerMode:   event.HandlerModeTransactional,
 		Capabilities: event.SubscriptionCapabilities{
 			MaxDeliver: -1,
@@ -343,7 +378,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 	}
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
 		ConsumerScope: "authz.role_delta",
-		EventType:     "lhdht.role.grant_changed.v1",
+		EventType:     "lhdht.role.v1.grant_changed",
 		HandlerMode:   event.HandlerModeTransactional,
 		Capabilities: event.SubscriptionCapabilities{
 			HasDeltaGapRecovery: true,
@@ -356,7 +391,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 	// 3. INVALIDATION 缺少水位快照端口时必须拒绝；补齐后允许。
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
 		ConsumerScope: "authz.policy_sync",
-		EventType:     "lhdht.policy.invalidated.v1",
+		EventType:     "lhdht.policy.v1.invalidated",
 		HandlerMode:   event.HandlerModeTransactional,
 		Capabilities: event.SubscriptionCapabilities{
 			MaxDeliver: -1,
@@ -366,7 +401,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 	}
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
 		ConsumerScope: "authz.policy_sync",
-		EventType:     "lhdht.policy.invalidated.v1",
+		EventType:     "lhdht.policy.v1.invalidated",
 		HandlerMode:   event.HandlerModeTransactional,
 		Capabilities: event.SubscriptionCapabilities{
 			HasWatermarkedSnapshotPort: true,
@@ -379,7 +414,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 	// 4. EffectHandler 缺少结果分类/恢复策略/恢复执行器任一项必须拒绝。
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
 		ConsumerScope: "notify.email",
-		EventType:     "lhdht.user.disabled.v1",
+		EventType:     "lhdht.user.v1.disabled",
 		HandlerMode:   event.HandlerModeEffect,
 		Capabilities: event.SubscriptionCapabilities{
 			HasEffectResultClassifier: true,
@@ -394,7 +429,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 	// 5. 有限 MaxDeliver 缺少 advisory 持久化接收或原消息恢复必须拒绝。
 	if _, err := reg.ValidateSubscription(event.SubscriptionDescriptor{
 		ConsumerScope: "authz.user_projection",
-		EventType:     "lhdht.user.disabled.v1",
+		EventType:     "lhdht.user.v1.disabled",
 		HandlerMode:   event.HandlerModeTransactional,
 		Capabilities: event.SubscriptionCapabilities{
 			MaxDeliver:                      5,
@@ -409,10 +444,7 @@ func TestDescriptorRegistryConflictsAndCapabilities(t *testing.T) {
 func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	reg := event.NewRegistry()
 	desc := event.EventDescriptor{
-		EventType:            "lhdht.user.disabled.v1",
-		MajorVersion:         1,
-		Domain:               "user",
-		EventName:            "disabled",
+		EventType:            "lhdht.user.v1.disabled",
 		Semantics:            event.SemanticsSnapshot,
 		ScopePolicy:          event.ScopePolicyTenantOnly,
 		AggregateType:        "app_user",
@@ -449,7 +481,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	}
 
 	payloadMsg := []byte("user-disabled-snapshot-v12")
-	prepared, err := builder.Build("lhdht.user.disabled.v1", payloadMsg, event.BuildInput{
+	prepared, err := builder.Build("lhdht.user.v1.disabled", payloadMsg, event.BuildInput{
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -472,7 +504,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		t.Fatalf("Build failed: %v", err)
 	}
 
-	if wantSub := "evt.it_m1.firefly_it.user.disabled.v1.tenant_alpha"; prepared.Subject != wantSub {
+	if wantSub := "evt.it_m1.lhdht.user.v1.disabled.tenant_alpha"; prepared.Subject != wantSub {
 		t.Fatalf("unexpected subject: got %q want %q", prepared.Subject, wantSub)
 	}
 	if err := event.ValidateEventId(prepared.EventId); err != nil {
@@ -485,7 +517,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		t.Fatalf("UnmarshalEnvelope failed: %v", err)
 	}
 	if decoded.EventId != prepared.EventId ||
-		decoded.EventType != "lhdht.user.disabled.v1" ||
+		decoded.EventType != "lhdht.user.v1.disabled" ||
 		decoded.SpecVersion != event.SpecVersionV1 ||
 		decoded.SourceAppId != "firefly_it" ||
 		decoded.InvokeAppId != "gateway-web" ||
@@ -503,13 +535,16 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		t.Fatalf("payload mismatch: got %q", decoded.Payload)
 	}
 
-	// 绑定核验：正常通过，篡改 tenant_id 或 source_app_id 必须报错。
-	registeredDesc, err := reg.LookupByEventType("lhdht.user.disabled.v1")
+	// 绑定核验：正常通过，篡改 tenant_id 或契约命名空间 必须报错。
+	registeredDesc, err := reg.LookupByEventType("lhdht.user.v1.disabled")
 	if err != nil {
 		t.Fatalf("LookupByEventType failed: %v", err)
 	}
 	if err := event.ValidateEnvelopeBinding(decoded, registeredDesc, prepared.Subject); err != nil {
 		t.Fatalf("ValidateEnvelopeBinding failed: %v", err)
+	}
+	if err := event.ValidateEnvelopeBinding(decoded, registeredDesc, "evt.it_m1.other.user.v1.disabled.tenant_alpha"); !errors.Is(err, event.ErrEnvelopeMismatch) {
+		t.Fatalf("expected ErrEnvelopeMismatch on wrong namespace, got %v", err)
 	}
 	decoded.TenantId = "tenant_other"
 	if err := event.ValidateEnvelopeBinding(decoded, registeredDesc, prepared.Subject); !errors.Is(err, event.ErrEnvelopeMismatch) {
@@ -517,7 +552,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	}
 
 	// 未注册消息必须拒绝。
-	if _, err := builder.Build("lhdht.user.unregistered.v1", []byte("unknown"), event.BuildInput{
+	if _, err := builder.Build("lhdht.user.v1.unregistered", []byte("unknown"), event.BuildInput{
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -529,7 +564,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	}
 
 	// 聚合键缺失隔离维度必须拒绝。
-	if _, err := builder.Build("lhdht.user.disabled.v1", payloadMsg, event.BuildInput{
+	if _, err := builder.Build("lhdht.user.v1.disabled", payloadMsg, event.BuildInput{
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -541,7 +576,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	}
 
 	// 顺序事件 aggregate_version = 0 必须拒绝。
-	if _, err := builder.Build("lhdht.user.disabled.v1", payloadMsg, event.BuildInput{
+	if _, err := builder.Build("lhdht.user.v1.disabled", payloadMsg, event.BuildInput{
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -553,7 +588,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	}
 
 	// 超出 int64 上限（math.MaxInt64）必须拒绝，禁止静默溢出。
-	if _, err := builder.Build("lhdht.user.disabled.v1", payloadMsg, event.BuildInput{
+	if _, err := builder.Build("lhdht.user.v1.disabled", payloadMsg, event.BuildInput{
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -568,7 +603,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	}
 
 	// 非白名单扩展与在线敏感头拒绝。
-	if _, err := builder.Build("lhdht.user.disabled.v1", payloadMsg, event.BuildInput{
+	if _, err := builder.Build("lhdht.user.v1.disabled", payloadMsg, event.BuildInput{
 		Scope: event.TenantScope("tenant_alpha"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -580,7 +615,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 		t.Fatalf("expected ErrExtensionNotAllowed, got %v", err)
 	}
 	for _, sensitiveKey := range []string{"authorization", "x-firefly-authz-sign", "x-firefly-user-authority", "access_token", "client_secret"} {
-		if _, err := builder.Build("lhdht.user.disabled.v1", payloadMsg, event.BuildInput{
+		if _, err := builder.Build("lhdht.user.v1.disabled", payloadMsg, event.BuildInput{
 			Scope: event.TenantScope("tenant_alpha"),
 			Aggregate: event.AggregateRef{
 				Type:    "app_user",
@@ -596,7 +631,7 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 	}
 
 	// 禁止在仅租户事件上使用全局作用域。
-	if _, err := builder.Build("lhdht.user.disabled.v1", payloadMsg, event.BuildInput{
+	if _, err := builder.Build("lhdht.user.v1.disabled", payloadMsg, event.BuildInput{
 		Scope: event.GlobalScope(),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -611,19 +646,13 @@ func TestEnvelopeRoundTripBoundariesAndExtensions(t *testing.T) {
 func TestAppendFactAndStructuredResultContracts(t *testing.T) {
 	reg := event.NewRegistry()
 	appendDesc := event.EventDescriptor{
-		EventType:     "demo.order.audit_logged.v1",
-		MajorVersion:  1,
-		Domain:        "order",
-		EventName:     "audit_logged",
+		EventType:     "demo.order.v1.audit_logged",
 		Semantics:     event.SemanticsAppendFact,
 		ScopePolicy:   event.ScopePolicyAny,
 		AggregateType: "order",
 	}
 	deltaDesc := event.EventDescriptor{
-		EventType:     "demo.order.balance_changed.v1",
-		MajorVersion:  1,
-		Domain:        "order",
-		EventName:     "balance_changed",
+		EventType:     "demo.order.v1.balance_changed",
 		Semantics:     event.SemanticsDelta,
 		ScopePolicy:   event.ScopePolicyTenantOnly,
 		AggregateType: "order",

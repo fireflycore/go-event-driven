@@ -44,7 +44,7 @@ func (q *memRelayQueue) addPending(id, subject string, body []byte, nextRetryAt 
 		rec: outbox.ClaimedRecord{
 			Id:            id,
 			Subject:       subject,
-			EventType:     "lhdht.user.disabled.v1",
+			EventType:     "lhdht.user.v1.disabled",
 			EnvelopeBytes: append([]byte(nil), body...),
 		},
 		status:      outbox.StatusPending,
@@ -280,7 +280,7 @@ func TestWorkerWakeupDeliveryRetryDeadAndPurge(t *testing.T) {
 	}()
 
 	// 写入 1 条正常事件并通过 WakeupSignal 毫秒级唤醒投递。
-	q.addPending("id-ok", "evt.it_m1.firefly_it.user.disabled.v1.t1", []byte("ok"), nowFn())
+	q.addPending("id-ok", "evt.it_m1.lhdht.user.v1.disabled.t1", []byte("ok"), nowFn())
 	wakeup.Notify()
 
 	select {
@@ -297,8 +297,8 @@ func TestWorkerWakeupDeliveryRetryDeadAndPurge(t *testing.T) {
 	}
 
 	// 验证退避重试（失败 1 次后到期重试成功）和超限转 DEAD。
-	q.addPending("id-retry", "evt.it_m1.firefly_it.user.disabled.v1.t1", []byte("retry"), nowFn())
-	q.addPending(alwaysFailId, "evt.it_m1.firefly_it.user.disabled.v1.t1", []byte("dead"), nowFn())
+	q.addPending("id-retry", "evt.it_m1.lhdht.user.v1.disabled.t1", []byte("retry"), nowFn())
+	q.addPending(alwaysFailId, "evt.it_m1.lhdht.user.v1.disabled.t1", []byte("dead"), nowFn())
 
 	if _, err := worker.ProcessOnce(context.Background()); err != nil {
 		t.Fatalf("ProcessOnce #1 failed: %v", err)
@@ -353,7 +353,7 @@ func TestWorkerFenceLostAndGracefulMarkSent(t *testing.T) {
 
 	t.Run("renew lease fence lost skips publish", func(t *testing.T) {
 		q := newMemRelayQueue(nowFn)
-		q.addPending("id-fence-renew", "evt.it_m1.firefly_it.user.disabled.v1.t1", []byte("x"), now)
+		q.addPending("id-fence-renew", "evt.it_m1.lhdht.user.v1.disabled.t1", []byte("x"), now)
 		q.forceRenewNo = true
 
 		published := false
@@ -401,7 +401,7 @@ func TestWorkerFenceLostAndGracefulMarkSent(t *testing.T) {
 
 	t.Run("mark sent succeeds during graceful shutdown even if parent ctx canceled", func(t *testing.T) {
 		q := newMemRelayQueue(nowFn)
-		q.addPending("id-grace", "evt.it_m1.firefly_it.user.disabled.v1.t1", []byte("g"), now)
+		q.addPending("id-grace", "evt.it_m1.lhdht.user.v1.disabled.t1", []byte("g"), now)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		w, err := relay.NewWorker(

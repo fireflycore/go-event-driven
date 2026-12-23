@@ -99,12 +99,9 @@ func TestRemotePostgreSQLEntitiesConstraintsAndIndexes(t *testing.T) {
 	t.Run("sys_outbox roundtrip and constraints", func(t *testing.T) {
 		reg := event.NewRegistry()
 		if err := reg.Register(event.EventDescriptor{
-			EventType:    "lhdht.user.disabled.v1",
-			MajorVersion: 1,
-			Domain:       "user",
-			EventName:    "disabled",
-			Semantics:    event.SemanticsSnapshot,
-			ScopePolicy:  event.ScopePolicyTenantOnly,
+			EventType:   "lhdht.user.v1.disabled",
+			Semantics:   event.SemanticsSnapshot,
+			ScopePolicy: event.ScopePolicyTenantOnly,
 		}); err != nil {
 			t.Fatalf("register failed: %v", err)
 		}
@@ -115,7 +112,7 @@ func TestRemotePostgreSQLEntitiesConstraintsAndIndexes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewBuilder failed: %v", err)
 		}
-		prepared, err := builder.Build("lhdht.user.disabled.v1", []byte("pg-roundtrip"), event.BuildInput{
+		prepared, err := builder.Build("lhdht.user.v1.disabled", []byte("pg-roundtrip"), event.BuildInput{
 			Scope: event.TenantScope("tenant_it"),
 			Aggregate: event.AggregateRef{
 				Type:    "app_user",
@@ -261,7 +258,7 @@ func TestRemotePostgreSQLEntitiesConstraintsAndIndexes(t *testing.T) {
 			`INSERT INTO sys_event_quarantine (
 				id, consumer_scope, recovery_key, event_id, origin_ref, subject,
 				raw_payload, safe_headers, payload_digest, reason_code, status
-			 ) VALUES ($1,'authz.user_projection','origin:wrong',$2,'it_m1:FF_IT_M1_EVENTS:1:1','evt.it_m1.firefly_it.user.disabled.v1.t1',
+			 ) VALUES ($1,'authz.user_projection','origin:wrong',$2,'it_m1:FF_IT_M1_EVENTS:1:1','evt.it_m1.lhdht.user.v1.disabled.t1',
 			 $3,'{}'::jsonb,'sha256:p1','DECODE_ERROR','QUARANTINED')`,
 			qId, evtId, []byte("raw"),
 		); err == nil {
@@ -273,7 +270,7 @@ func TestRemotePostgreSQLEntitiesConstraintsAndIndexes(t *testing.T) {
 			`INSERT INTO sys_event_quarantine (
 				id, consumer_scope, recovery_key, event_id, origin_ref, subject,
 				raw_payload, safe_headers, payload_digest, reason_code, status
-			 ) VALUES ($1,'authz.user_projection',$2,$3,'it_m1:FF_IT_M1_EVENTS:1:1','evt.it_m1.firefly_it.user.disabled.v1.t1',
+			 ) VALUES ($1,'authz.user_projection',$2,$3,'it_m1:FF_IT_M1_EVENTS:1:1','evt.it_m1.lhdht.user.v1.disabled.t1',
 			 $4,'{"region":"cn"}'::jsonb,'sha256:p1','BUDGET_EXHAUSTED','QUARANTINED')`,
 			qId, recKey, evtId, []byte("raw"),
 		); err != nil {
@@ -286,7 +283,7 @@ func TestRemotePostgreSQLEntitiesConstraintsAndIndexes(t *testing.T) {
 			`INSERT INTO sys_event_quarantine (
 				id, consumer_scope, recovery_key, event_id, origin_ref, subject,
 				raw_payload, safe_headers, payload_digest, reason_code, status
-			 ) VALUES ($1,'authz.user_projection',$2,$3,'it_m1:FF_IT_M1_EVENTS:1:2','evt.it_m1.firefly_it.user.disabled.v1.t1',
+			 ) VALUES ($1,'authz.user_projection',$2,$3,'it_m1:FF_IT_M1_EVENTS:1:2','evt.it_m1.lhdht.user.v1.disabled.t1',
 			 $4,'{}'::jsonb,'sha256:p1','BUDGET_EXHAUSTED','QUARANTINED')`,
 			dupQId, recKey, evtId, []byte("raw"),
 		); err == nil {

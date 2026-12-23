@@ -89,110 +89,82 @@ func (s Scope) SubjectToken() (string, error) {
 	return s.tenantId, nil
 }
 
-// SubjectParts 表示固定七槽位 Subject 的结构化组成部分：
-// evt.<env>.<provider_app_id>.<domain>.<event_name>.<v1>.<tenant_id_or_global>
+// SubjectParts 对应 evt.<env>.<product>.<service>.v<major>.<event>.<tenant_id_or_global>。
 type SubjectParts struct {
-	// Env 是事件所属的部署环境。
+	// Env 为部署环境，限定投递和订阅的范围。
 	Env string
-	// ProviderAppId 是发布服务的稳定标识。
-	ProviderAppId string
-	// Domain 是事件契约所属的业务域。
-	Domain string
-	// EventName 是域内事件名。
-	EventName string
-	// MajorVersion 是主题中版本段对应的契约主版本。
-	MajorVersion uint32
-	// Scope 指定租户或全局作用域，决定主题的最后一段。
+	// EventType 为完整的产品、服务、主版本和事件名，例如 lhdht.app.v1.authorization_changed。
+	EventType string
+	// Scope 指定租户或全局作用域，生成主题的最后一段。
 	Scope Scope
 }
 
-// BuildSubject 校验全部七个槽位并生成确定 NATS Subject。
-func BuildSubject(parts SubjectParts) (string, error) {
-	if err := ValidateRouteSlot("env", parts.Env); err != nil {
-		return "", err
+// parseEventType 统一校验发布声明与入站主题，并返回载荷版本。
+func parseEventType(eventType string) (string, error) {
+	parts := strings.Split(eventType, ".")
+	if len(parts) != 4 {
+		return "", fmt.Errorf("%w: expected product.service.vN.event, got %q", ErrInvalidSubject, eventType)
 	}
-	if err := ValidateRouteSlot("provider_app_id", parts.ProviderAppId); err != nil {
-		return "", err
+	for i, name := range []string{"product", "service", "version", "event_name"} {
+		if err := ValidateRouteSlot(name, parts[i]); err != nil {
+			return "", err
+		}
 	}
-	if err := ValidateRouteSlot("domain", parts.Domain); err != nil {
-		return "", err
+	version := parts[2]
+	if len(version) < 2 || version[0] != 'v' || version[1] == '0' {
+		return "", fmt.Errorf("%w: expected a positive version without leading zeros, got %q", ErrInvalidSubject, version)
 	}
-	if err := ValidateRouteSlot("event_name", parts.EventName); err != nil {
-		return "", err
+	if _, err := strconv.ParseUint(version[1:], 10, 32); err != nil {
+		return "", fmt.Errorf("%w: invalid version %q", ErrInvalidSubject, version)
 	}
-	if parts.MajorVersion == 0 {
-		return "", fmt.Errorf("%w: major_version must be >= 1", ErrInvalidSubject)
-	}
-	scopeToken, err := parts.Scope.SubjectToken()
-	if err != nil {
-		return "", err
-	}
-
-	return fmt.Sprintf("%s.%s.%s.%s.%s.v%d.%s",
-		SubjectPrefix,
-		parts.Env,
-		parts.ProviderAppId,
-		parts.Domain,
-		parts.EventName,
-		parts.MajorVersion,
-		scopeToken,
-	), nil
+	return version, nil
 }
 
-// ParseSubject 解析并严格校验固定七槽位 Subject。
-func ParseSubject(raw string) (SubjectParts, error) {
-	if raw == "" {
-		return SubjectParts{}, fmt.Errorf("%w: empty subject", ErrInvalidSubject)
-	}
-	if containsForbiddenSubjectChars(raw) {
-		return SubjectParts{}, fmt.Errorf("%w: forbidden wildcard or whitespace in %q", ErrInvalidSubject, raw)
-	}
+// BuildSubject 以完整事件契约路由，发布实例身份仅随信封传递。
+func BuildSubject(parts SubjectParts) (string, error) {
+	subject, _, err := buildSubject(parts)
+	return subject, err
+}
 
-	tokens := strings.Split(raw, ".")
-	if len(tokens) != 7 {
-		return SubjectParts{}, fmt.Errorf("%w: expected 7 slots, got %d in %q", ErrInvalidSubject, len(tokens), raw)
+func buildSubject(parts SubjectParts) (subject, version string, err error) {
+	if err := ValidateRouteSlot("env", parts.Env); err != nil {
+		return "", "", err
 	}
-	if tokens[0] != SubjectPrefix {
-		return SubjectParts{}, fmt.Errorf("%w: slot 1 must be %q, got %q", ErrInvalidSubject, SubjectPrefix, tokens[0])
+	version, err = parseEventType(parts.EventType)
+	if err != nil {
+		return "", "", err
+	}
+	scope, err := parts.Scope.SubjectToken()
+	if err != nil {
+		return "", "", err
+	}
+	return SubjectPrefix + "." + parts.Env + "." + parts.EventType + "." + scope, version, nil
+}
+
+// ParseSubject 校验主题并提取与注册表直接匹配的事件类型。
+func ParseSubject(raw string) (SubjectParts, error) {
+	tokens := strings.Split(raw, ".")
+	if len(tokens) != 7 || tokens[0] != SubjectPrefix {
+		return SubjectParts{}, fmt.Errorf("%w: invalid event subject %q", ErrInvalidSubject, raw)
 	}
 	if err := ValidateRouteSlot("env", tokens[1]); err != nil {
 		return SubjectParts{}, err
 	}
-	if err := ValidateRouteSlot("provider_app_id", tokens[2]); err != nil {
+	eventType := strings.Join(tokens[2:6], ".")
+	if _, err := parseEventType(eventType); err != nil {
 		return SubjectParts{}, err
 	}
-	if err := ValidateRouteSlot("domain", tokens[3]); err != nil {
-		return SubjectParts{}, err
-	}
-	if err := ValidateRouteSlot("event_name", tokens[4]); err != nil {
-		return SubjectParts{}, err
-	}
-	majorVersion, err := parseVersionSlot(tokens[5])
-	if err != nil {
-		return SubjectParts{}, err
-	}
-
-	var scope Scope
-	if tokens[6] == GlobalScopeToken {
-		scope = GlobalScope()
-	} else {
-		if err := ValidateTenantId(tokens[6]); err != nil {
+	scope := GlobalScope()
+	if tokens[6] != GlobalScopeToken {
+		scope = TenantScope(tokens[6])
+		if err := scope.Validate(); err != nil {
 			return SubjectParts{}, fmt.Errorf("%w: %v", ErrInvalidSubject, err)
 		}
-		scope = TenantScope(tokens[6])
 	}
-
-	return SubjectParts{
-		Env:           tokens[1],
-		ProviderAppId: tokens[2],
-		Domain:        tokens[3],
-		EventName:     tokens[4],
-		MajorVersion:  majorVersion,
-		Scope:         scope,
-	}, nil
+	return SubjectParts{Env: tokens[1], EventType: eventType, Scope: scope}, nil
 }
 
-// ValidateRouteSlot 校验 env / provider_app_id / domain / event_name 槽位。
+// ValidateRouteSlot 校验环境、身份与契约槽位。
 // 仅允许小写字母或数字开头，后续仅允许小写字母、数字、下划线和短横线，长度 1~64。
 func ValidateRouteSlot(slotName, value string) error {
 	if value == "" {
@@ -245,34 +217,4 @@ func ValidateTenantId(tenantId string) error {
 		}
 	}
 	return nil
-}
-
-func parseVersionSlot(slot string) (uint32, error) {
-	if len(slot) < 2 || slot[0] != 'v' {
-		return 0, fmt.Errorf("%w: invalid version slot %q", ErrInvalidSubject, slot)
-	}
-	digits := slot[1:]
-	if digits[0] == '0' {
-		return 0, fmt.Errorf("%w: version slot cannot have leading zero %q", ErrInvalidSubject, slot)
-	}
-	for i := 0; i < len(digits); i++ {
-		if digits[i] < '0' || digits[i] > '9' {
-			return 0, fmt.Errorf("%w: invalid version slot %q", ErrInvalidSubject, slot)
-		}
-	}
-	v, err := strconv.ParseUint(digits, 10, 32)
-	if err != nil || v == 0 {
-		return 0, fmt.Errorf("%w: invalid version slot %q", ErrInvalidSubject, slot)
-	}
-	return uint32(v), nil
-}
-
-func containsForbiddenSubjectChars(raw string) bool {
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c == '*' || c == '>' || c <= ' ' || c == 0x7f {
-			return true
-		}
-	}
-	return false
 }

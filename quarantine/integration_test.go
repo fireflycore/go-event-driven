@@ -103,12 +103,9 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "it.user.disabled.v1",
-		MajorVersion: 1,
-		Domain:       "user",
-		EventName:    "disabled",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "it.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -138,7 +135,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			{
 				Subscription: event.SubscriptionDescriptor{
 					ConsumerScope: "authz.user_projection",
-					EventType:     "it.user.disabled.v1",
+					EventType:     "it.user.v1.disabled",
 					HandlerMode:   event.HandlerModeTransactional,
 					Capabilities: event.SubscriptionCapabilities{
 						MaxDeliver: -1,
@@ -192,7 +189,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 	}
 
 	t.Run("outer rollback cannot acknowledge a delivery", func(t *testing.T) {
-		prepared, err := builder.Build("it.user.disabled.v1", []byte(`{"u":"outer-rollback"}`), event.BuildInput{
+		prepared, err := builder.Build("it.user.v1.disabled", []byte(`{"u":"outer-rollback"}`), event.BuildInput{
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
@@ -236,7 +233,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 
 	// 1. 业务失败 1 次写 RETRY_PENDING，随后重试成功在同事务内把 RETRY_PENDING 核销为 RESOLVED。
 	t.Run("business retry success resolves RETRY_PENDING in same tx", func(t *testing.T) {
-		prepared, err := builder.Build("it.user.disabled.v1", []byte(`{"u":"retry-ok"}`), event.BuildInput{
+		prepared, err := builder.Build("it.user.v1.disabled", []byte(`{"u":"retry-ok"}`), event.BuildInput{
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
@@ -300,7 +297,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 	})
 
 	t.Run("rejection resolves retry after savepoint rollback", func(t *testing.T) {
-		prepared, err := builder.Build("it.user.disabled.v1", []byte("decline"), event.BuildInput{
+		prepared, err := builder.Build("it.user.v1.disabled", []byte("decline"), event.BuildInput{
 			Scope:     event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{Type: "user", Id: "decline", Version: 1},
 		})
@@ -337,7 +334,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		rawPoison := []byte("{not-valid-envelope-json")
 		origin := "it_m1:FF_IT_M1_EVENTS:1:200"
 		d1 := &testDelivery{
-			subject:    "evt.it_m1.firefly_it.user.disabled.v1.t1",
+			subject:    "evt.it_m1.it.user.v1.disabled.t1",
 			data:       rawPoison,
 			originRef:  origin,
 			deliveries: 1,
@@ -405,7 +402,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 
 	// 3. 超业务预算转 QUARANTINED -> 受控重驱失败退回 QUARANTINED -> 二次审批重驱崩溃接管 + 原 event_id 去重有效！
 	t.Run("exhausted budget quarantine, controlled redrive failure, and crash takeover with event_id dedup", func(t *testing.T) {
-		prepared, err := builder.Build("it.user.disabled.v1", []byte(`{"u":"redrive-crash"}`), event.BuildInput{
+		prepared, err := builder.Build("it.user.v1.disabled", []byte(`{"u":"redrive-crash"}`), event.BuildInput{
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
@@ -575,14 +572,11 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			t.Fatalf("unexpected audit command statuses: cmd1=%+v cmd2=%+v", cmdById[cmd1.Id], cmdById[cmd2.Id])
 		}
 	})
-	t.Run("unbound intake replay has an explicit audited target", func(t *testing.T) {
+	t.Run("older instance defers a valid event for the upgraded handler", func(t *testing.T) {
 		if err := reg.Register(event.EventDescriptor{
-			EventType:    "it.user.placeholder.v1",
-			MajorVersion: 1,
-			Domain:       "user",
-			EventName:    "placeholder",
-			Semantics:    event.SemanticsSnapshot,
-			ScopePolicy:  event.ScopePolicyTenantOnly,
+			EventType:   "it.user.v1.placeholder",
+			Semantics:   event.SemanticsSnapshot,
+			ScopePolicy: event.ScopePolicyTenantOnly,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -590,7 +584,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			{
 				Subscription: event.SubscriptionDescriptor{
 					ConsumerScope: "authz.user_projection",
-					EventType:     "it.user.placeholder.v1",
+					EventType:     "it.user.v1.placeholder",
 					HandlerMode:   event.HandlerModeTransactional,
 				},
 				AllowedEnv: "it_m1",
@@ -600,7 +594,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prepared, err := builder.Build("it.user.disabled.v1", []byte(`{"u":"new-handler"}`), event.BuildInput{
+		prepared, err := builder.Build("it.user.v1.disabled", []byte(`{"u":"new-handler"}`), event.BuildInput{
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
@@ -616,85 +610,21 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 			data:      prepared.EnvelopeBytes,
 			originRef: "it_m1:FF_IT_M1_EVENTS:1:900",
 		}
-		if err := legacy.ProcessDelivery(ctx, delivery); !errors.Is(err, consumer.ErrUnboundEvent) || !delivery.termed {
-			t.Fatalf("legacy route must quarantine unknown event: err=%v term=%v", err, delivery.termed)
+		if err := legacy.ProcessDelivery(ctx, delivery); !errors.Is(err, consumer.ErrUnboundEvent) || !delivery.naked || delivery.termed || delivery.acked {
+			t.Fatalf("expected delayed redelivery: err=%v delivery=%+v", err, delivery)
 		}
 		check, err := qStore.CheckTakeover(ctx, "authz.consumer", "event:"+prepared.EventId, quarantine.PayloadDigest(prepared.EnvelopeBytes))
-		if err != nil || !check.AlreadyTaken {
-			t.Fatalf("intake record missing: %+v %v", check, err)
+		if err != nil || check.Found {
+			t.Fatalf("unexpected quarantine: %+v %v", check, err)
 		}
-		var intakeResult inbox.Record
-		if err := gormDB.Where("event_id = ?", prepared.EventId).Take(&intakeResult).Error; err != nil {
-			t.Fatal(err)
+		var count int64
+		if err := gormDB.Model(&inbox.Record{}).Where("event_id = ?", prepared.EventId).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("unexpected inbox records: %d, %v", count, err)
 		}
-		if intakeResult.ConsumerScope != "authz.consumer" || intakeResult.Status != inbox.StatusQuarantined || intakeResult.ResultCode != "UNBOUND_EVENT" {
-			t.Fatalf("unbound event must use intake scope: %+v", intakeResult)
-		}
-		// 新 Handler 已存在也不能由 Broker 重投绕过持久化隔离。
-		redelivery := &testDelivery{
-			subject:   prepared.Subject,
-			data:      prepared.EnvelopeBytes,
-			originRef: delivery.originRef,
-		}
-		if err := runner.ProcessDelivery(ctx, redelivery); err != nil || !redelivery.termed {
-			t.Fatalf("new handler bypassed intake quarantine: err=%v term=%v", err, redelivery.termed)
-		}
-		req := quarantine.RedriveRequest{
-			QuarantineId:          check.RecordId,
-			CommandIdempotencyKey: "approved-intake-target",
-			ExpectedClaimToken:    0,
-			ActorUserId:           "operator",
-			Reason:                "handler deployed",
-			TargetConsumerScope:   "authz.user_projection",
-		}
-		type result struct {
-			command quarantine.CommandRecord
-			err     error
-		}
-		results := make(chan result, 2)
-		for i := 0; i < 2; i++ {
-			go func() {
-				command, err := qStore.RequestRedrive(ctx, req)
-				results <- result{
-					command: command,
-					err:     err,
-				}
-			}()
-		}
-		var commandId string
-		for i := 0; i < 2; i++ {
-			got := <-results
-			if got.err != nil {
-				t.Fatal(got.err)
-			}
-			if got.command.TargetConsumerScope != req.TargetConsumerScope || (commandId != "" && commandId != got.command.Id) {
-				t.Fatalf("concurrent commands lost idempotency or audit target: %+v", got.command)
-			}
-			commandId = got.command.Id
-		}
-		worker, err := quarantine.NewWorker(qStore, runner.ReplayQuarantined, quarantine.DefaultWorkerConfig())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := worker.ProcessOnce(ctx); err != nil {
-			t.Fatal(err)
-		}
-		resolved, err := qStore.GetById(ctx, check.RecordId)
-		if err != nil || resolved.Status != quarantine.StatusResolved || resolved.ConsumerScope != "authz.consumer" || resolved.TargetConsumerScope != req.TargetConsumerScope {
-			t.Fatalf("replay did not preserve intake and resolve target: %+v %v", resolved, err)
-		}
-		commands, err := qStore.ListCommands(ctx, check.RecordId)
-		if err != nil || len(commands) != 1 || commands[0].TargetConsumerScope != req.TargetConsumerScope || commands[0].ExecutionStatus != quarantine.CommandExecutionSucceeded {
-			t.Fatalf("unexpected target audit: %+v %v", commands, err)
-		}
-		var targetInboxCount int
-		if err := sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM sys_inbox WHERE consumer_scope = $1 AND event_id = $2`, req.TargetConsumerScope, prepared.EventId).Scan(&targetInboxCount); err != nil || targetInboxCount != 1 {
-			t.Fatalf("target scope inbox missing: count=%d err=%v", targetInboxCount, err)
-		}
-		conflict := req
-		conflict.TargetConsumerScope = "another.scope"
-		if _, err := qStore.RequestRedrive(ctx, conflict); !errors.Is(err, quarantine.ErrCommandConflict) {
-			t.Fatalf("target mutation under same command key accepted: %v", err)
+		before := applyExecCount.Load()
+		redelivery := &testDelivery{subject: prepared.Subject, data: prepared.EnvelopeBytes, originRef: delivery.originRef}
+		if err := runner.ProcessDelivery(ctx, redelivery); err != nil || !redelivery.acked || applyExecCount.Load() != before+1 {
+			t.Fatalf("new handler did not receive event: %v", err)
 		}
 	})
 
@@ -702,7 +632,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		input := quarantine.FailureInput{
 			ConsumerScope: "authz.consumer",
 			OriginRef:     "it_m1:FF_IT_M1_EVENTS:1:950",
-			Subject:       "evt.it_m1.firefly_it.user.disabled.v1.t1",
+			Subject:       "evt.it_m1.it.user.v1.disabled.t1",
 			RawPayload:    []byte("payload"),
 			ReasonCode:    "BUSINESS_FAILURE",
 		}

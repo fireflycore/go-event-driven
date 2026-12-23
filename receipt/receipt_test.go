@@ -186,7 +186,7 @@ func TestReceiptRelayRetryAndRevisionMonotonicity(t *testing.T) {
 	envRev2 := &receipt.Envelope{
 		ReceiptId:        r2Id,
 		EventId:          evId,
-		EventType:        "demo.order.created.v1",
+		EventType:        "demo.order.v1.created",
 		SubscriptionId:   "billing.charge",
 		ResultRevision:   2,
 		Outcome:          event.OutcomeSucceeded,

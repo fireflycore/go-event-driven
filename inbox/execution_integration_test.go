@@ -179,7 +179,7 @@ func TestQuarantineReceiptAtomicityAndRedriveRevisionPostgres(t *testing.T) {
 		ConsumerScope: "billing.charge",
 		EventId:       env.EventId,
 		OriginRef:     "test:events:1",
-		Subject:       "evt.dev.orders.order.created.v1._global",
+		Subject:       "evt.dev.demo.order.v1.created._global",
 		RawPayload:    raw,
 		ReasonCode:    "EXHAUSTED",
 		LastError:     "failed",

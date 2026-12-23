@@ -1,10 +1,9 @@
 package event
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
-
-	"encoding/json"
 )
 
 // ValidateEnvelope 校验 EventEnvelope 的基本字段完整性、版本边界、身份语义与扩展安全边界。
@@ -15,8 +14,12 @@ func ValidateEnvelope(env *Envelope) error {
 	if err := ValidateEventId(env.EventId); err != nil {
 		return err
 	}
-	if strings.TrimSpace(env.EventType) == "" || containsForbiddenSubjectChars(env.EventType) {
-		return fmt.Errorf("%w: invalid event_type %q", ErrInvalidDescriptor, env.EventType)
+	version, err := parseEventType(env.EventType)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidDescriptor, err)
+	}
+	if env.PayloadVersion != "" && env.PayloadVersion != version {
+		return fmt.Errorf("%w: payload_version %q differs from event_type version %q", ErrEnvelopeMismatch, env.PayloadVersion, version)
 	}
 	if env.SpecVersion != SpecVersionV1 {
 		return fmt.Errorf("%w: expected %q, got %q", ErrInvalidSpecVersion, SpecVersionV1, env.SpecVersion)
@@ -60,7 +63,7 @@ func ValidateEnvelope(env *Envelope) error {
 	return nil
 }
 
-// ValidateEnvelopeBinding 核验 Envelope、EventDescriptor 与 Subject 三者的身份、路由、作用域和版本一致性。
+// ValidateEnvelopeBinding 核验 Envelope、EventDescriptor 与 Subject 三者的契约路由、作用域和版本一致性。
 // 消费端不应仅信任 Envelope 自报字段，而应结合受控 Subject 与注册表共同核验。
 func ValidateEnvelopeBinding(env *Envelope, desc EventDescriptor, subject string) error {
 	if err := ValidateEnvelope(env); err != nil {
@@ -76,25 +79,12 @@ func ValidateEnvelopeBinding(env *Envelope, desc EventDescriptor, subject string
 	if env.EventType != desc.EventType {
 		return fmt.Errorf("%w: envelope event_type %q != descriptor %q", ErrEnvelopeMismatch, env.EventType, desc.EventType)
 	}
-	if env.SourceAppId != parts.ProviderAppId {
-		return fmt.Errorf("%w: envelope source_app_id %q != subject provider_app_id %q",
-			ErrEnvelopeMismatch, env.SourceAppId, parts.ProviderAppId)
-	}
-	if parts.Domain != desc.Domain || parts.EventName != desc.EventName || parts.MajorVersion != desc.MajorVersion {
-		return fmt.Errorf("%w: subject route %s.%s.v%d != descriptor %s.%s.v%d",
-			ErrEnvelopeMismatch, parts.Domain, parts.EventName, parts.MajorVersion, desc.Domain, desc.EventName, desc.MajorVersion)
+	if err := ValidateEnvelopeRoute(env, parts); err != nil {
+		return err
 	}
 	if err := desc.AllowsScope(parts.Scope); err != nil {
 		return err
 	}
-	if parts.Scope.IsGlobal() {
-		if env.TenantId != "" {
-			return fmt.Errorf("%w: global subject cannot carry tenant_id %q", ErrEnvelopeMismatch, env.TenantId)
-		}
-	} else if env.TenantId != parts.Scope.TenantId() {
-		return fmt.Errorf("%w: envelope tenant_id %q != subject tenant %q", ErrEnvelopeMismatch, env.TenantId, parts.Scope.TenantId())
-	}
-
 	return desc.ValidateAggregate(AggregateRef{
 		Type:        env.AggregateType,
 		Id:          env.AggregateId,
@@ -130,17 +120,19 @@ func UnmarshalEnvelope(data []byte) (*Envelope, error) {
 	return env, nil
 }
 
-// validateEnvelopeSubject 校验路由、提供方、租户和稳定类型的对应关系。
+// validateEnvelopeSubject 校验路由、租户和稳定类型的对应关系。
 func validateEnvelopeSubject(env *Envelope, subject string) error {
 	parts, err := ParseSubject(subject)
 	if err != nil {
 		return err
 	}
-	if err := validateEventTypeRoute(env.EventType, parts.Domain, parts.EventName, parts.MajorVersion); err != nil {
-		return fmt.Errorf("%w: %v", ErrEnvelopeMismatch, err)
-	}
-	if env.SourceAppId != parts.ProviderAppId || env.TenantId != parts.Scope.TenantId() {
-		return fmt.Errorf("%w: provider or tenant differs from subject", ErrEnvelopeMismatch)
+	return ValidateEnvelopeRoute(env, parts)
+}
+
+// ValidateEnvelopeRoute 核验已解码信封和解析后的主题。
+func ValidateEnvelopeRoute(env *Envelope, parts SubjectParts) error {
+	if env.EventType != parts.EventType || env.TenantId != parts.Scope.TenantId() {
+		return fmt.Errorf("%w: event type or tenant differs from subject", ErrEnvelopeMismatch)
 	}
 	return nil
 }

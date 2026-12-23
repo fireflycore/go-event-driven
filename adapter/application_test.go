@@ -3,12 +3,12 @@ package adapter
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/fireflycore/go-event-driven/event"
 	"github.com/fireflycore/go-event-driven/outbox"
-	"github.com/fireflycore/go-event-driven/quarantine"
 	"github.com/fireflycore/go-event-driven/receipt"
 	"github.com/fireflycore/go-micro/app"
 	"github.com/fireflycore/gormx/tx"
@@ -22,10 +22,9 @@ type unsupportedDialector struct{ gorm.Dialector }
 
 func (unsupportedDialector) Name() string { return "mysql" }
 
-func TestApplicationRejectsUnsupportedStorage(t *testing.T) {
-	db, err := gorm.Open(unsupportedDialector{postgres.Open("host=localhost dbname=offline")}, &gorm.Config{
-		DisableAutomaticPing: true,
-	})
+func offlineManager(t *testing.T, dialect gorm.Dialector) *tx.Manager {
+	t.Helper()
+	db, err := gorm.Open(dialect, &gorm.Config{DisableAutomaticPing: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +37,11 @@ func TestApplicationRejectsUnsupportedStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return manager
+}
+
+func TestApplicationRejectsUnsupportedStorage(t *testing.T) {
+	manager := offlineManager(t, unsupportedDialector{postgres.Open("host=localhost dbname=offline")})
 	catalog, err := RegisterEvents(DeclarePublish(applicationTestDescriptor("updated")))
 	if err != nil {
 		t.Fatal(err)
@@ -63,10 +67,7 @@ func TestApplicationRejectsUnsupportedStorage(t *testing.T) {
 
 func applicationTestDescriptor(name string) event.EventDescriptor {
 	return event.EventDescriptor{
-		EventType:     "example.user." + name + ".v1",
-		MajorVersion:  1,
-		Domain:        "user",
-		EventName:     name,
+		EventType:     "example.user.v1." + name,
 		Semantics:     event.SemanticsSnapshot,
 		ScopePolicy:   event.ScopePolicyTenantOnly,
 		AggregateType: "user",
@@ -77,10 +78,7 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 	updated := applicationTestDescriptor("updated")
 	disabled := applicationTestDescriptor("disabled")
 	auditFact := event.EventDescriptor{
-		EventType:     "example.user.audit_logged.v1",
-		MajorVersion:  1,
-		Domain:        "user",
-		EventName:     "audit_logged",
+		EventType:     "example.user.v1.audit_logged",
 		Semantics:     event.SemanticsAppendFact,
 		ScopePolicy:   event.ScopePolicyAny,
 		AggregateType: "user",
@@ -100,9 +98,9 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 	catalog, err := RegisterEvents(
 		DeclarePublish(updated),
 		DeclarePublish(auditFact),
-		Subscribe("projections", "projection.users", updated, handler),
-		Subscribe("projections", "projection.users", disabled, handler),
-		SubscribeResult("audit", "audit.logger", auditFact, resultHandler),
+		Subscribe("projection.users", updated, handler),
+		Subscribe("projection.users", disabled, handler),
+		SubscribeResult("audit.logger", auditFact, resultHandler),
 		ObserveResults(func(context.Context, *receipt.Envelope) { observedReceipts++ }),
 	)
 	if err != nil {
@@ -113,17 +111,17 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 		t.Fatal("catalog could be modified after construction")
 	}
 
-	bindings := catalog.bindings("projections", "test")
-	if len(bindings) != 2 {
+	bindings := catalog.bindings("test")
+	if len(bindings) != 3 {
 		t.Fatalf("bindings=%v", bindings)
 	}
-	other := catalog.bindings("projections", "other")
+	other := catalog.bindings("other")
 	for i := range bindings {
-		if bindings[i].AllowedEnv != "test" || other[i].AllowedEnv != "other" || catalog.groups["projections"].routes[i].AllowedEnv != "" {
+		if bindings[i].AllowedEnv != "test" || other[i].AllowedEnv != "other" || catalog.routes[i].AllowedEnv != "" {
 			t.Fatal("instances changed a shared subscription binding")
 		}
 	}
-	for _, binding := range bindings {
+	for _, binding := range bindings[:2] {
 		if binding.Handler != nil || binding.ResultHandler == nil {
 			t.Fatal("ordinary subscription must be normalized at registration")
 		}
@@ -133,11 +131,7 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	auditBindings := catalog.bindings("audit", "test")
-	if len(auditBindings) != 1 {
-		t.Fatalf("auditBindings=%v", auditBindings)
-	}
-	res, err := auditBindings[0].ResultHandler(context.Background(), &event.Envelope{EventType: auditFact.EventType})
+	res, err := bindings[2].ResultHandler(context.Background(), &event.Envelope{EventType: auditFact.EventType})
 	if err != nil || res.ResultCode != "TASK_ACCEPTED" {
 		t.Fatalf("unexpected result handler output: res=%+v err=%v", res, err)
 	}
@@ -152,18 +146,9 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 		HomeRegion:   "cn-east-1",
 	}
 	valid := ApplicationConfig{
-		HomeRegion: "cn-east-1",
-		Publisher:  &PublishConfig{Stream: "EVENTS"},
-		Subscriptions: map[string]SubscriptionConfig{
-			"projections": {
-				Stream:   "EVENTS",
-				Consumer: "USERS",
-			},
-			"audit": {
-				Stream:   "EVENTS",
-				Consumer: "AUDIT",
-			},
-		},
+		HomeRegion:   "cn-east-1",
+		Publisher:    &PublishConfig{Stream: "EVENTS"},
+		Subscription: &SubscriptionConfig{Stream: "EVENTS", Consumer: "USERS"},
 		Receipt: &ReceiptConfig{
 			PublishStream:   "RECEIPTS",
 			ReceiveStream:   "RECEIPTS",
@@ -181,62 +166,54 @@ func TestRegisterEventsMultipleHandlersAndReceipts(t *testing.T) {
 func TestCatalogBindings(t *testing.T) {
 	// 一个进程发布两类事件，消费两个提供方的三类事件，两个方向均有回执。
 	handle := func(context.Context, *event.Envelope) error { return nil }
-	sync := SubscriptionGroup{Name: "sync", Provider: "identity", FetchBatch: 1}
-	audit := SubscriptionGroup{Name: "audit", Provider: "billing"}
+	charged := applicationTestDescriptor("charged")
+	charged.EventType = "example.billing.v1.charged"
 	catalog, err := RegisterEvents(
 		DeclarePublish(applicationTestDescriptor("created")),
 		DeclarePublish(applicationTestDescriptor("deleted")),
-		sync.Subscribe("sync.user", applicationTestDescriptor("updated"), handle),
-		sync.Subscribe("sync.user", applicationTestDescriptor("disabled"), handle),
-		audit.Subscribe("audit.user", applicationTestDescriptor("charged"), handle),
+		Subscribe("sync.user", applicationTestDescriptor("updated"), handle),
+		Subscribe("sync.user", applicationTestDescriptor("disabled"), handle),
+		Subscribe("audit.user", charged, handle),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := catalog.Bindings("prod", "account", ReceiptOptions{Publish: true, Receive: true, FetchBatch: 8})
+	opts := BindingOptions{Product: "example", Service: "account", FetchBatch: 1, Receipts: ReceiptOptions{Publish: true, Receive: true, FetchBatch: 8}}
+	cfg, err := catalog.Bindings("prod", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := cfg.validate(catalog, event.ProducerIdentity{ServiceAppId: "account-id", Env: "prod"}); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Publisher.Stream != "FF_PROD_ACCOUNT_EVENTS" || len(cfg.Subscriptions) != 2 ||
-		cfg.Subscriptions["sync"] != (SubscriptionConfig{Stream: "FF_PROD_IDENTITY_EVENTS", Consumer: "ACCOUNT_SYNC", FetchBatch: 1}) ||
-		cfg.Subscriptions["audit"] != (SubscriptionConfig{Stream: "FF_PROD_BILLING_EVENTS", Consumer: "ACCOUNT_AUDIT"}) {
+	if cfg.Publisher.Stream != "EXAMPLE_PROD_EVENTS" || *cfg.Subscription != (SubscriptionConfig{Stream: "EXAMPLE_PROD_EVENTS", Consumer: "ACCOUNT", FetchBatch: 1}) {
 		t.Fatalf("unexpected bindings: %+v", cfg)
 	}
-	if *cfg.Receipt != (ReceiptConfig{PublishStream: "FF_PROD_RECEIPTS", ReceiveStream: "FF_PROD_RECEIPTS", ReceiveConsumer: "ACCOUNT_RECEIPTS", FetchBatch: 8}) {
+	if *cfg.Receipt != (ReceiptConfig{PublishStream: "EXAMPLE_PROD_RECEIPTS", ReceiveStream: "EXAMPLE_PROD_RECEIPTS", ReceiveConsumer: "ACCOUNT_RECEIPTS", FetchBatch: 8}) {
 		t.Fatalf("unexpected receipts: %+v", cfg.Receipt)
 	}
-	// 同一注册表可用于不同环境，实例变化不影响 durable。
-	other, err := catalog.Bindings("test", "account", ReceiptOptions{})
-	if err != nil || other.Receipt != nil || other.Publisher.Stream != "FF_TEST_ACCOUNT_EVENTS" ||
-		other.Subscriptions["sync"].Stream != "FF_TEST_IDENTITY_EVENTS" || other.Subscriptions["sync"].Consumer != "ACCOUNT_SYNC" ||
-		cfg.Subscriptions["sync"].Stream != "FF_PROD_IDENTITY_EVENTS" {
+	filters, err := catalog.filters("prod")
+	if err != nil || !slices.Equal(filters, []string{"evt.prod.example.billing.v1.charged.*", "evt.prod.example.user.v1.disabled.*", "evt.prod.example.user.v1.updated.*"}) {
+		t.Fatalf("unexpected multi-service filters %v: %v", filters, err)
+	}
+	opts.Receipts = ReceiptOptions{}
+	other, err := catalog.Bindings("test", opts)
+	if err != nil || other.Receipt != nil || other.Publisher.Stream != "EXAMPLE_TEST_EVENTS" || other.Subscription.Stream != "EXAMPLE_TEST_EVENTS" || other.Subscription.Consumer != "ACCOUNT" || cfg.Subscription.Stream != "EXAMPLE_PROD_EVENTS" {
 		t.Fatalf("independent bindings: %+v, %v", other, err)
 	}
 }
 
-func TestCatalogBindingsRequireOneProviderPerGroup(t *testing.T) {
-	handle := func(context.Context, *event.Envelope) error { return nil }
-	updated, disabled := applicationTestDescriptor("updated"), applicationTestDescriptor("disabled")
-	first := SubscriptionGroup{Name: "sync", Provider: "user"}
-	for _, other := range []SubscriptionGroup{
-		{Name: "sync", Provider: "identity"},
-		{Name: "sync", Provider: "user", FetchBatch: 1},
-	} {
-		_, err := RegisterEvents(first.Subscribe("sync.user", updated, handle), other.Subscribe("sync.user", disabled, handle))
-		if !errors.Is(err, ErrInvalidConfig) {
-			t.Fatalf("conflicting group %+v: %v", other, err)
-		}
-	}
-	// 显式绑定仍支持旧的注册方式，自动命名则必须知道真实提供方。
-	catalog, err := RegisterEvents(Subscribe("sync", "sync.user", updated, handle))
+func TestBindingsRequireExplicitProductAndService(t *testing.T) {
+	catalog, err := RegisterEvents(DeclarePublish(applicationTestDescriptor("created")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := catalog.Bindings("prod", "account", ReceiptOptions{}); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("missing provider: %v", err)
+	for _, opts := range []BindingOptions{
+		{Service: "app"}, {Product: "lhdht"}, {Product: "lhdht.app.v1", Service: "app"}, {Product: "lhdht", Service: "permission.*"},
+	} {
+		if _, err := catalog.Bindings("prod", opts); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("invalid product or service accepted: %+v", opts)
+		}
 	}
 }
 
@@ -247,57 +224,30 @@ func TestApplicationRejectsAmbiguousRegistrationsAndBindings(t *testing.T) {
 	conflicting.AggregateType = "other"
 	for _, declarations := range [][]Declaration{
 		{DeclarePublish(descriptor), DeclarePublish(descriptor)},
-		{DeclarePublish(descriptor), Subscribe("projection", "projection.user", conflicting, handler)},
-		{Subscribe("projection", "projection.user", descriptor, nil)},
-		{Subscribe("projection", "projection.user", descriptor, handler), Subscribe("projection", "another.user", descriptor, handler)},
-		{Subscribe("first", "projection.user", descriptor, handler), Subscribe("second", "projection.user", descriptor, handler)},
+		{DeclarePublish(descriptor), Subscribe("projection.user", conflicting, handler)},
+		{Subscribe("projection.user", descriptor, nil)},
+		{Subscribe("projection.user", descriptor, handler), Subscribe("another.user", descriptor, handler)},
+		{Subscribe("projection.user", descriptor, handler), Subscribe("projection.user", descriptor, handler)},
 	} {
 		if _, err := RegisterEvents(declarations...); err == nil {
 			t.Fatal("ambiguous or invalid event declaration was accepted")
 		}
 	}
-	catalog, err := RegisterEvents(
-		Subscribe("first", "first.user", descriptor, handler),
-		Subscribe("second", "second.user", descriptor, handler),
-	)
+	catalog, err := RegisterEvents(Subscribe("first.user", descriptor, handler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := ApplicationConfig{
-		Subscriptions: map[string]SubscriptionConfig{
-			"first": {
-				Stream:   "EVENTS",
-				Consumer: "SHARED",
-			},
-			"second": {
-				Stream:   "EVENTS",
-				Consumer: "SHARED",
-			},
-		},
-	}
-	if err := config.validate(catalog, event.ProducerIdentity{
-		Env:          "test",
-		ServiceAppId: "application",
-	}); err == nil {
-		t.Fatal("independent groups were allowed to compete for the same durable")
-	}
-	second := config.Subscriptions["second"]
-	second.Consumer = "INDEPENDENT"
-	second.IntakeScope = "shared.intake"
-	config.Subscriptions["second"] = second
-	first := config.Subscriptions["first"]
-	first.IntakeScope = "shared.intake"
-	config.Subscriptions["first"] = first
-	if err := config.validate(catalog, event.ProducerIdentity{
-		Env:          "test",
-		ServiceAppId: "application",
-	}); err == nil {
-		t.Fatal("independent groups were allowed to share a quarantine intake scope")
+	for _, cfg := range []ApplicationConfig{
+		{}, {Subscription: &SubscriptionConfig{Stream: "EVENTS", Consumer: "USERS", IntakeScope: "first.user"}},
+	} {
+		if err := cfg.validate(catalog, event.ProducerIdentity{Env: "test", ServiceAppId: "application"}); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatal("missing consumer or conflicting intake accepted", err)
+		}
 	}
 }
 
 func TestApplicationFetchBatch(t *testing.T) {
-	catalog, err := RegisterEvents(Subscribe("orders", "orders.sync", applicationTestDescriptor("updated"),
+	catalog, err := RegisterEvents(Subscribe("orders.sync", applicationTestDescriptor("updated"),
 		func(context.Context, *event.Envelope) error { return nil }))
 	if err != nil {
 		t.Fatal(err)
@@ -314,10 +264,8 @@ func TestApplicationFetchBatch(t *testing.T) {
 		{1, -1, ErrInvalidConfig},
 	} {
 		config := ApplicationConfig{
-			Subscriptions: map[string]SubscriptionConfig{
-				"orders": {Stream: "EVENTS", Consumer: "ORDERS", FetchBatch: tc.events},
-			},
-			Receipt: &ReceiptConfig{ReceiveStream: "RECEIPTS", ReceiveConsumer: "APP", FetchBatch: tc.receipts},
+			Subscription: &SubscriptionConfig{Stream: "EVENTS", Consumer: "ORDERS", FetchBatch: tc.events},
+			Receipt:      &ReceiptConfig{ReceiveStream: "RECEIPTS", ReceiveConsumer: "APP", FetchBatch: tc.receipts},
 		}
 		err := config.validate(catalog, identity)
 		if !errors.Is(err, tc.wantErr) {
@@ -329,81 +277,27 @@ func TestApplicationFetchBatch(t *testing.T) {
 func TestApplicationBrokerSubjectsCoverAllRegisteredEvents(t *testing.T) {
 	descriptor := applicationTestDescriptor("updated")
 	for _, pattern := range []string{
-		"evt.test.*.user.*.v1.*",
+		"evt.test.*.user.v1.*.*",
 		"evt.test.>",
 		">",
 	} {
-		if err := requireSubjectCoverage([]string{pattern}, "test", "*", descriptor); err != nil {
+		if err := requireSubjectCoverage([]string{pattern}, "test", descriptor); err != nil {
 			t.Fatal("valid multi-event filter was rejected", err)
 		}
 	}
 	for _, pattern := range []string{
-		"evt.test.source.user.disabled.v1.*",
-		"evt.prod.source.user.updated.v1.*",
-		"evt.test.source.user.updated.v1.one_tenant",
-		"evt.test.source.user.updated.v1",
+		"evt.test.example.user.v1.disabled.*",
+		"evt.prod.example.user.v1.updated.*",
+		"evt.test.example.user.v1.updated.one_tenant",
+		"evt.test.example.user.v1.updated",
 	} {
-		if err := requireSubjectCoverage([]string{pattern}, "test", "source", descriptor); err == nil {
+		if err := requireSubjectCoverage([]string{pattern}, "test", descriptor); err == nil {
 			t.Fatalf("incomplete broker event coverage was accepted: %s", pattern)
 		}
 	}
 	descriptor.ScopePolicy = event.ScopePolicyGlobalOnly
-	if err := requireSubjectCoverage([]string{"evt.test.source.user.updated.v1._global"}, "test", "source", descriptor); err != nil {
+	if err := requireSubjectCoverage([]string{"evt.test.example.user.v1.updated._global"}, "test", descriptor); err != nil {
 		t.Fatal("explicit global event binding was rejected", err)
-	}
-}
-
-func TestApplicationSubscriptionAcceptsDeploymentBoundSources(t *testing.T) {
-	descriptor := applicationTestDescriptor("updated")
-	for _, pattern := range []string{
-		"evt.test.source.user.updated.v1.*",
-		"evt.test.other_source.*.*.*.*",
-		"evt.test.*.user.updated.v1.*",
-		"evt.test.>",
-	} {
-		if err := requireSubscriptionCoverage([]string{pattern}, "test", descriptor); err != nil {
-			t.Fatalf("deployment source filter rejected: %s: %v", pattern, err)
-		}
-	}
-	for _, pattern := range []string{
-		"evt.prod.source.user.updated.v1.*",
-		"evt.test.source.user.disabled.v1.*",
-		"evt.test.source.user.updated.v1.one_tenant",
-	} {
-		if err := requireSubscriptionCoverage([]string{pattern}, "test", descriptor); err == nil {
-			t.Fatalf("incomplete event coverage accepted: %s", pattern)
-		}
-	}
-}
-
-func TestApplicationReplayUsesOriginalOrApprovedScope(t *testing.T) {
-	var calls []string
-	replay := replayByScope(map[string]quarantine.Replayer{
-		"first": func(context.Context, quarantine.Record) error {
-			calls = append(calls, "first")
-			return nil
-		},
-		"second": func(context.Context, quarantine.Record) error {
-			calls = append(calls, "second")
-			return nil
-		},
-	})
-	for _, record := range []quarantine.Record{
-		{ConsumerScope: "first"},
-		{
-			ConsumerScope:       "intake",
-			TargetConsumerScope: "second",
-		},
-	} {
-		if err := replay(context.Background(), record); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(calls) != 2 || calls[0] != "first" || calls[1] != "second" {
-		t.Fatalf("recovery routed to the wrong subscription group: %v", calls)
-	}
-	if err := replay(context.Background(), quarantine.Record{ConsumerScope: "unknown"}); err == nil {
-		t.Fatal("unknown recovery target was accepted")
 	}
 }
 
@@ -437,5 +331,19 @@ func TestApplicationPublisherCannotPublishSubscribedOnlyEvent(t *testing.T) {
 	}
 	if probe.calls != 1 {
 		t.Fatalf("undeclared event reached persistent outbox: calls=%d", probe.calls)
+	}
+}
+
+func TestContractScopeFilters(t *testing.T) {
+	handler := func(context.Context, *event.Envelope) error { return nil }
+	global := applicationTestDescriptor("updated")
+	global.ScopePolicy = event.ScopePolicyGlobalOnly
+	catalog, err := RegisterEvents(Subscribe("sync.one", global, handler), Subscribe("sync.two", applicationTestDescriptor("created"), handler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters, err := catalog.filters("prod")
+	if err != nil || !slices.Equal(filters, []string{"evt.prod.example.user.v1.created.*", "evt.prod.example.user.v1.updated._global"}) {
+		t.Fatalf("filters: %v, %v", filters, err)
 	}
 }

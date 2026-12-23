@@ -97,7 +97,7 @@ func (s *Store) executeControlCommand(ctx context.Context, cmd CommandRecord) (C
 		if strings.ContainsAny(cmd.TargetConsumerScope, " \t\r\n") {
 			return fmt.Errorf("%w: invalid target_consumer_scope", ErrInvalidInput)
 		}
-		if cmd.TargetConsumerScope != target.ConsumerScope && target.ReasonCode != "UNBOUND_EVENT" && target.ReasonCode != "DECODE_ERROR" {
+		if cmd.TargetConsumerScope != target.ConsumerScope && target.ReasonCode != "DECODE_ERROR" {
 			return fmt.Errorf("%w: cannot change an established consumer_scope", ErrInvalidInput)
 		}
 		var prior CommandRecord

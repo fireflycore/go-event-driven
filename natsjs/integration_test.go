@@ -31,7 +31,7 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 		}
 	})
 
-	prefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
+	prefix := fmt.Sprintf("evt.%s.it.", cfg.Env)
 	pub, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, prefix))
 	if err != nil {
 		t.Fatalf("NewPublisher failed: %v", err)
@@ -48,23 +48,20 @@ func TestRemoteNATSJetStreamPublisherBindingAndACL(t *testing.T) {
 	// 2. 构建合法事件并发布，获得真实 PubAck；重复用同一 EventId 发布幂等去重成功。
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "it.relay.pinged.v1",
-		MajorVersion: 1,
-		Domain:       "relay",
-		EventName:    "pinged",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "it.relay.v1.pinged",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register descriptor: %v", err)
 	}
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          cfg.Env,
-		ServiceAppId: cfg.ProviderAppId,
+		ServiceAppId: cfg.ServiceAppId,
 	}, reg)
 	if err != nil {
 		t.Fatalf("NewBuilder: %v", err)
 	}
-	prepared, err := builder.Build("it.relay.pinged.v1", []byte(`{"ping":true}`), event.BuildInput{
+	prepared, err := builder.Build("it.relay.v1.pinged", []byte(`{"ping":true}`), event.BuildInput{
 		Scope: event.TenantScope("it_tenant"),
 		Aggregate: event.AggregateRef{
 			Type:    "relay_probe",

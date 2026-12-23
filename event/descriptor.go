@@ -23,6 +23,7 @@ const (
 type ScopePolicy uint8
 
 const (
+	// ScopePolicyUnspecified 表示未声明作用域，注册契约时会拒绝该值。
 	ScopePolicyUnspecified ScopePolicy = iota
 	// ScopePolicyTenantOnly 仅允许租户作用域事实。
 	ScopePolicyTenantOnly
@@ -45,18 +46,11 @@ const (
 // EventDescriptor 显式绑定稳定事件类型、主版本、Subject 路由及消费语义。
 // 领域载荷是由调用方编解码的普通字节，不依赖特定消息类型或协议仓库。
 type EventDescriptor struct {
-	// EventType 为稳定事件类型标识，例如 "lhdht.user.disabled.v1"。
-	// 必须与 Domain、EventName、MajorVersion 路由一致。
+	// EventType 是业务显式声明的完整契约，例如 lhdht.app.v1.authorization_changed。
 	EventType string
-	// MajorVersion 主版本号（>= 1），对应 Subject 第六槽位 v<MajorVersion>。
-	MajorVersion uint32
-	// Domain 对应 Subject 第四槽位。
-	Domain string
-	// EventName 对应 Subject 第五槽位（过去时业务事实名）。
-	EventName string
-	// SchemaDigest 可选 Schema 摘要，用于启动绑定核对。
+	// SchemaDigest 为可选的结构摘要，同一事件类型的多份声明必须一致。
 	SchemaDigest string
-	// Semantics 显式声明消费语义（SNAPSHOT / DELTA / INVALIDATION）。
+	// Semantics 显式声明消费语义（SNAPSHOT / APPEND_FACT / DELTA / INVALIDATION）。
 	Semantics ConsumptionSemantics
 	// ScopePolicy 显式声明允许的事实作用域策略。
 	ScopePolicy ScopePolicy
@@ -79,17 +73,8 @@ func (d EventDescriptor) RequiresOrder() bool {
 
 // Validate 校验 EventDescriptor 自身的完整性与路由一致性。
 func (d EventDescriptor) Validate() error {
-	if err := ValidateRouteSlot("domain", d.Domain); err != nil {
+	if _, err := parseEventType(d.EventType); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidDescriptor, err)
-	}
-	if err := ValidateRouteSlot("event_name", d.EventName); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidDescriptor, err)
-	}
-	if d.MajorVersion == 0 {
-		return fmt.Errorf("%w: major_version must be >= 1", ErrInvalidDescriptor)
-	}
-	if err := validateEventTypeRoute(d.EventType, d.Domain, d.EventName, d.MajorVersion); err != nil {
-		return err
 	}
 	if d.SchemaDigest != "" && strings.ContainsAny(d.SchemaDigest, " \t\r\n") {
 		return fmt.Errorf("%w: schema_digest must not contain whitespace", ErrInvalidDescriptor)
@@ -179,28 +164,6 @@ func (d EventDescriptor) ValidateAggregate(ref AggregateRef) error {
 		}
 	} else if ref.BaseVersion != 0 {
 		return fmt.Errorf("%w: non-DELTA event must not set base_version (%d)", ErrInvalidBaseVersion, ref.BaseVersion)
-	}
-	return nil
-}
-
-func validateEventTypeRoute(eventType, domain, eventName string, majorVersion uint32) error {
-	if eventType == "" || containsForbiddenSubjectChars(eventType) {
-		return fmt.Errorf("%w: invalid event_type %q", ErrInvalidDescriptor, eventType)
-	}
-	parts := strings.Split(eventType, ".")
-	if len(parts) < 3 {
-		return fmt.Errorf("%w: event_type %q must contain at least domain.event_name.v<major>", ErrInvalidDescriptor, eventType)
-	}
-	for _, p := range parts {
-		if err := ValidateRouteSlot("event_type segment", p); err != nil {
-			return fmt.Errorf("%w: invalid event_type %q: %v", ErrInvalidDescriptor, eventType, err)
-		}
-	}
-	expectedSuffix := fmt.Sprintf("%s.%s.v%d", domain, eventName, majorVersion)
-	actualSuffix := strings.Join(parts[len(parts)-3:], ".")
-	if actualSuffix != expectedSuffix {
-		return fmt.Errorf("%w: event_type %q suffix %q does not match route %q",
-			ErrInvalidDescriptor, eventType, actualSuffix, expectedSuffix)
 	}
 	return nil
 }

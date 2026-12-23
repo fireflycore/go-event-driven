@@ -55,17 +55,6 @@ func openBridgeTestSchema(t *testing.T, cfg eventtest.PostgresConfig) (*gorm.DB,
 	return gormDB, sqlDB, schema
 }
 
-type bridgeProjection struct {
-	AggregateKey string    `gorm:"column:aggregate_key;primaryKey"`
-	Version      int64     `gorm:"column:version;not null"`
-	Status       string    `gorm:"column:status;not null"`
-	UpdatedAt    time.Time `gorm:"column:updated_at;not null"`
-}
-
-func (bridgeProjection) TableName() string {
-	return "it_microbridge_user_projection"
-}
-
 func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	dbConfig := eventtest.LoadPostgres(t)
 	cfg := eventtest.LoadNATS(t)
@@ -97,7 +86,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 	// 4. 以同一个服务账号连接 JetStream，发布和消费共用连接。
 	js := cfg.JetStream(t)
 
-	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
+	subjectPrefix := fmt.Sprintf("evt.%s.it.", cfg.Env)
 	natsPub, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
@@ -109,22 +98,19 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 
 	// 5. 装配事件契约、adapter.OutboxAdapter、Relay、Consumer（带 Trace Link）、Quarantine 与 Metrics。
 	identity, err := adapter.ProducerIdentityFromAppConfig(&app.Config{
-		Id:  cfg.ProviderAppId,
+		Id:  cfg.ServiceAppId,
 		Env: cfg.Env,
 	})
 	if err != nil {
 		t.Fatalf("ProducerIdentityFromAppConfig: %v", err)
 	}
 
-	eventType := "it.microbridge.bridge_test.v1"
+	eventType := "it.microbridge.v1.bridge_test"
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    eventType,
-		Domain:       "microbridge",
-		EventName:    "bridge_test",
-		MajorVersion: 1,
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   eventType,
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register event descriptor: %v", err)
 	}
@@ -462,7 +448,7 @@ func TestGoMicroBridgeEndToEndPostgresAndNATS(t *testing.T) {
 			id, subject, event_type, aggregate_type, aggregate_id, aggregate_version,
 			envelope_bytes, status, claim_token, retry_count, next_retry_at, last_error, created_at
 		) VALUES ($1, $2, $3, 'app_user', 'dead-key', 1, $4, 'DEAD', 1, 3, $5, 'simulated dead', $5)`,
-		deadEvtId, "evt.it_m1.firefly_it.microbridge.bridge_test.v1.global", eventType, storedBytes, now,
+		deadEvtId, "evt.it_m1.it.microbridge.v1.bridge_test._global", eventType, storedBytes, now,
 	); err != nil {
 		t.Fatalf("seed DEAD outbox row: %v", err)
 	}

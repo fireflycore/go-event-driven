@@ -5,6 +5,7 @@ package adapter_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 同一个应用、同一个预建 Consumer 接收两种事件，分别调用对应方法。
+// 同一个应用、同一个迁移创建的 Consumer 接收两种事件，分别调用对应方法。
 func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 	dbConfig := eventtest.LoadPostgres(t)
 	nats := eventtest.LoadNATS(t)
@@ -38,17 +39,13 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated := event.EventDescriptor{
-		EventType:     "example.user.updated.v1",
-		MajorVersion:  1,
-		Domain:        "user",
-		EventName:     "updated",
+		EventType:     "example.user.v1.updated",
 		Semantics:     event.SemanticsSnapshot,
 		ScopePolicy:   event.ScopePolicyTenantOnly,
 		AggregateType: "user",
 	}
 	disabled := updated
-	disabled.EventType = "example.user.disabled.v1"
-	disabled.EventName = "disabled"
+	disabled.EventType = "example.user.v1.disabled"
 	var updatedCalls atomic.Int32
 	var disabledCalls atomic.Int32
 	handler := func(expected string, calls *atomic.Int32) inbox.TransactionalHandler {
@@ -67,28 +64,23 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 			return nil
 		}
 	}
+	opts := adapter.BindingOptions{Product: "ff", Service: "projections"}
 	catalog, err := adapter.RegisterEvents(
 		adapter.DeclarePublish(updated),
 		adapter.DeclarePublish(disabled),
-		adapter.Subscribe("projections", "application.user_projection", updated, handler(updated.EventType, &updatedCalls)),
-		adapter.Subscribe("projections", "application.user_projection", disabled, handler(disabled.EventType, &disabledCalls)),
+		adapter.Subscribe("application.user_projection", updated, handler(updated.EventType, &updatedCalls)),
+		adapter.Subscribe("application.user_projection", disabled, handler(disabled.EventType, &disabledCalls)),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := adapter.ApplicationConfig{
-		Publisher: &adapter.PublishConfig{
-			Stream: nats.Stream,
-		},
-		Subscriptions: map[string]adapter.SubscriptionConfig{
-			"projections": {
-				Stream:   nats.Stream,
-				Consumer: nats.Consumer,
-			},
-		},
+	cfg, err := catalog.Bindings(nats.Env, opts)
+	if err != nil {
+		t.Fatal(err)
 	}
-	identity := &app.Config{Id: nats.ProviderAppId, Env: nats.Env}
+	identity := &app.Config{Id: nats.ServiceAppId, Env: nats.Env}
 	nc := nats.Connect(t)
+	cfg.WithAutoMigrate(true)
 	application, err := adapter.NewApplication(cfg, identity, manager, nc, catalog, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -146,17 +138,15 @@ func TestApplicationMultipleEventHandlersPostgresAndNATS(t *testing.T) {
 	if err := db.Table("sys_inbox").Where("consumer_scope=? AND status=?", "application.user_projection", inbox.StatusSucceeded).Count(&committed).Error; err != nil || committed != 2 {
 		t.Fatal("projection and inbox did not commit together", err)
 	}
-	if !application.Ready() || len(application.Status().Metrics.Consumers) != 1 {
-		// 指标首次采样可能尚未完成；唯一消费 Worker 是稳定的配置验证依据。
-		workers := 0
-		for _, worker := range application.Status().Runtime.Workers {
-			if worker.Name == "consumer.projections" {
-				workers++
-			}
+	// 直接检查运行任务，避免依赖后台首次指标采样的时机。
+	workers := 0
+	for _, worker := range application.Status().Runtime.Workers {
+		if strings.HasPrefix(worker.Name, "consumer.") {
+			workers++
 		}
-		if !application.Ready() || workers != 1 {
-			t.Fatal("multiple events did not share one application consumer")
-		}
+	}
+	if !application.Ready() || workers != 1 {
+		t.Fatal("multiple events did not share one application consumer")
 	}
 	cancel()
 	select {
@@ -181,13 +171,13 @@ func TestApplicationBorrowsNATSOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalog, err := adapter.RegisterEvents(adapter.DeclarePublish(event.EventDescriptor{
-		EventType: "example.user.updated.v1", MajorVersion: 1, Domain: "user", EventName: "updated",
+		EventType: "example.user.v1.updated",
 		Semantics: event.SemanticsSnapshot, ScopePolicy: event.ScopePolicyTenantOnly,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := &app.Config{Id: cfg.ProviderAppId, Env: cfg.Env}
+	identity := &app.Config{Id: cfg.ServiceAppId, Env: cfg.Env}
 	bindings := adapter.ApplicationConfig{Publisher: &adapter.PublishConfig{Stream: cfg.Stream}}
 	js := cfg.JetStream(t)
 	nc := js.Conn()

@@ -32,7 +32,7 @@ import (
 )
 
 // TestRemoteApplicationEventExecutionReceiptRoundTrip 覆盖生产装配入口的发布、执行和回执归集。
-// 需要独立预建的回执控制 Stream/Consumer 及对应运行凭证；不自行修改共享 Broker。
+// 使用独立的测试订阅进度，其他测试的延迟重投不会阻塞本服务 ACK。
 func TestRemoteApplicationEventExecutionReceiptRoundTrip(t *testing.T) {
 	f := newReceiptFixture(t, eventtest.LoadPostgres(t))
 	// 在装配前注册，确保后台任务和查询保留应用配置的 GORM 回调。
@@ -52,16 +52,14 @@ func TestRemoteApplicationEventExecutionReceiptRoundTrip(t *testing.T) {
 	const scope = "it.receipt.execution"
 	catalog, err := RegisterEvents(
 		DeclarePublish(descriptor),
-		SubscribeResult("probe", scope, descriptor, f.apply),
+		SubscribeResult(scope, descriptor, f.apply),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	application := f.application(t, "receipt-probe", catalog, ApplicationConfig{
-		Publisher: &PublishConfig{Stream: natsConfig.Stream},
-		Subscriptions: map[string]SubscriptionConfig{
-			"probe": {Stream: natsConfig.Stream, Consumer: natsConfig.Consumer},
-		},
+		Publisher:    &PublishConfig{Stream: natsConfig.Stream},
+		Subscription: &SubscriptionConfig{Stream: natsConfig.Stream, Consumer: natsConfig.Consumer},
 		Receipt: &ReceiptConfig{
 			PublishStream: natsConfig.ReceiptStream,
 			ReceiveStream: natsConfig.ReceiptStream, ReceiveConsumer: natsConfig.ReceiptConsumer,
@@ -92,7 +90,7 @@ func TestRemoteApplicationReceiptAcrossDatabases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subCatalog, err := RegisterEvents(SubscribeResult("probe", scope, target.descriptor, target.apply))
+	subCatalog, err := RegisterEvents(SubscribeResult(scope, target.descriptor, target.apply))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,12 +103,10 @@ func TestRemoteApplicationReceiptAcrossDatabases(t *testing.T) {
 		},
 	})
 	executor := target.application(t, "executor-1", subCatalog, ApplicationConfig{
-		Subscriptions: map[string]SubscriptionConfig{
-			"probe": {
-				Stream:     target.nats.Stream,
-				Consumer:   target.nats.Consumer,
-				FetchBatch: 1,
-			},
+		Subscription: &SubscriptionConfig{
+			Stream:     target.nats.Stream,
+			Consumer:   target.nats.Consumer,
+			FetchBatch: 1,
 		},
 		Receipt: &ReceiptConfig{
 			PublishStream: target.nats.ReceiptStream,
@@ -161,7 +157,7 @@ func TestRemoteApplicationReceiptRetryAndDuplicateAcrossInstances(t *testing.T) 
 	var calls atomic.Int32
 	catalog, err := RegisterEvents(
 		DeclarePublish(f.descriptor),
-		SubscribeResult("probe", scope, f.descriptor, func(ctx context.Context, env *event.Envelope) (event.HandlerResult, error) {
+		SubscribeResult(scope, f.descriptor, func(ctx context.Context, env *event.Envelope) (event.HandlerResult, error) {
 			result, err := f.apply(ctx, env)
 			if err != nil {
 				return event.HandlerResult{}, err
@@ -177,10 +173,8 @@ func TestRemoteApplicationReceiptRetryAndDuplicateAcrossInstances(t *testing.T) 
 		t.Fatal(err)
 	}
 	cfg := ApplicationConfig{
-		Publisher: &PublishConfig{Stream: f.nats.Stream},
-		Subscriptions: map[string]SubscriptionConfig{
-			"probe": {Stream: f.nats.Stream, Consumer: f.nats.Consumer},
-		},
+		Publisher:    &PublishConfig{Stream: f.nats.Stream},
+		Subscription: &SubscriptionConfig{Stream: f.nats.Stream, Consumer: f.nats.Consumer},
 		Receipt: &ReceiptConfig{
 			PublishStream: f.nats.ReceiptStream,
 			ReceiveStream: f.nats.ReceiptStream, ReceiveConsumer: f.nats.ReceiptConsumer,
@@ -265,7 +259,7 @@ func TestRemoteApplicationReceiptRecoveryAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumerCatalog, err := RegisterEvents(SubscribeResult("probe", scope, f.descriptor, f.apply))
+	consumerCatalog, err := RegisterEvents(SubscribeResult(scope, f.descriptor, f.apply))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,8 +268,8 @@ func TestRemoteApplicationReceiptRecoveryAfterRestart(t *testing.T) {
 	eventId := f.publish(t, before)
 	f.stop(t, before)
 	consumerConfig := ApplicationConfig{
-		Subscriptions: map[string]SubscriptionConfig{"probe": {Stream: f.nats.Stream, Consumer: f.nats.Consumer}},
-		Receipt:       &ReceiptConfig{PublishStream: f.nats.ReceiptStream},
+		Subscription: &SubscriptionConfig{Stream: f.nats.Stream, Consumer: f.nats.Consumer},
+		Receipt:      &ReceiptConfig{PublishStream: f.nats.ReceiptStream},
 	}
 	publisher := f.application(t, "publisher-after", publisherCatalog, publisherConfig)
 	executor := f.application(t, "executor-before", consumerCatalog, consumerConfig)
@@ -347,18 +341,16 @@ func newReceiptFixture(t *testing.T, dbConfig eventtest.PostgresConfig) *receipt
 	if err != nil {
 		t.Fatal(err)
 	}
+	natsConfig.Consumer = "EXECUTOR"
 	return &receiptFixture{
 		js:           natsConfig.JetStream(t),
 		ctx:          ctx,
 		db:           db,
 		manager:      manager,
 		nats:         natsConfig,
-		serviceAppId: natsConfig.ProviderAppId,
+		serviceAppId: natsConfig.ServiceAppId,
 		descriptor: event.EventDescriptor{
-			EventType:     "it.receipt.executed.v1",
-			MajorVersion:  1,
-			Domain:        "receipt",
-			EventName:     "executed",
+			EventType:     "it.receipt.v1.executed",
 			Semantics:     event.SemanticsSnapshot,
 			ScopePolicy:   event.ScopePolicyTenantOnly,
 			AggregateType: "receipt_probe",
@@ -368,6 +360,7 @@ func newReceiptFixture(t *testing.T, dbConfig eventtest.PostgresConfig) *receipt
 
 func (f *receiptFixture) application(t *testing.T, instance string, catalog *Catalog, cfg ApplicationConfig) *Application {
 	t.Helper()
+	cfg.WithAutoMigrate(true)
 	cfg.HomeRegion, cfg.InstanceId = "test", instance
 	application, err := NewApplication(cfg, &app.Config{
 		Id:  f.serviceAppId,

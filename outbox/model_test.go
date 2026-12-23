@@ -15,12 +15,9 @@ import (
 func TestNewRecordFromPrepared(t *testing.T) {
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.user.disabled.v1",
-		MajorVersion: 1,
-		Domain:       "user",
-		EventName:    "disabled",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "lhdht.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register failed: %v", err)
 	}
@@ -33,7 +30,7 @@ func TestNewRecordFromPrepared(t *testing.T) {
 		t.Fatalf("NewBuilder failed: %v", err)
 	}
 
-	prepared, err := builder.Build("lhdht.user.disabled.v1", []byte("payload"), event.BuildInput{
+	prepared, err := builder.Build("lhdht.user.v1.disabled", []byte("payload"), event.BuildInput{
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -73,12 +70,9 @@ func TestNewRecordFromPrepared(t *testing.T) {
 func TestNewRecordRejectsModifiedPreparedSnapshot(t *testing.T) {
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "sample.user.disabled.v1",
-		Domain:       "user",
-		EventName:    "disabled",
-		MajorVersion: 1,
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "sample.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +85,7 @@ func TestNewRecordRejectsModifiedPreparedSnapshot(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(*event.PreparedEvent){
 		"event ID":          func(p *event.PreparedEvent) { p.EventId, _ = event.NewEventId() },
-		"event type":        func(p *event.PreparedEvent) { p.EventType = "sample.user.created.v1" },
+		"event type":        func(p *event.PreparedEvent) { p.EventType = "sample.user.v1.created" },
 		"aggregate ID":      func(p *event.PreparedEvent) { p.AggregateId = "another-user" },
 		"aggregate version": func(p *event.PreparedEvent) { p.AggregateVersion++ },
 		"payload object":    func(p *event.PreparedEvent) { p.Envelope.Payload[0] ^= 1 },
@@ -104,7 +98,7 @@ func TestNewRecordRejectsModifiedPreparedSnapshot(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			prepared, err := builder.Build("sample.user.disabled.v1", []byte("payload"), event.BuildInput{
+			prepared, err := builder.Build("sample.user.v1.disabled", []byte("payload"), event.BuildInput{
 				Scope: event.TenantScope("t1"),
 				Aggregate: event.AggregateRef{
 					Type:    "user",

@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,7 +35,7 @@ func (a *Application) assemble(
 	if err := entity.ValidateDialect(db.Dialector.Name()); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	// JetStream 仅包装服务连接，发布、所有订阅组和回执收发共享同一个客户端。
+	// JetStream 仅包装服务连接，发布、订阅和回执收发共享同一个客户端。
 	js, err := jetstream.New(nc)
 	if err != nil {
 		return fmt.Errorf("init JetStream: %w", err)
@@ -64,7 +63,7 @@ func (a *Application) assemble(
 	var publisher *natsjs.Publisher
 	var wakeup *outbox.WakeupSignal
 	if config.Publisher != nil {
-		prefix := "evt." + identity.Env + "." + identity.ServiceAppId + "."
+		prefix := event.SubjectPrefix + "." + identity.Env + "."
 		publisher, err = natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(config.Publisher.Stream, prefix))
 		if err != nil {
 			return err
@@ -115,12 +114,16 @@ func (a *Application) assemble(
 		receiptOpts.NotifyRelay = receiptWakeup.Notify
 	}
 	if config.Receipt != nil && config.Receipt.ReceiveStream != "" {
-		rcptPull, err := natsjs.NewPullConsumer(js,
-			natsjs.DefaultConsumerConfig(config.Receipt.ReceiveStream, config.Receipt.ReceiveConsumer, identity.Env))
+		subject, err := receipt.BuildSubject(identity.Env, identity.ServiceAppId)
 		if err != nil {
 			return err
 		}
-		options = append(options, WithPrecheck("receipt_receiver", ConsumerBindingPrecheck(rcptPull)))
+		cfg := natsjs.DefaultConsumerConfig(config.Receipt.ReceiveStream, config.Receipt.ReceiveConsumer, identity.Env)
+		rcptPull, precheck, err := bindConsumer(js, cfg, "receipts", []string{subject}, config.autoMigrate)
+		if err != nil {
+			return err
+		}
+		options = append(options, WithPrecheck("receipt_receiver", precheck))
 		rcptReceiver, err := receipt.NewReceiverWorker(&natsReceiptSource{pull: rcptPull}, a.receiptStore, receipt.ReceiverConfig{
 			FetchBatch:      config.Receipt.FetchBatch,
 			ExpectedEnv:     identity.Env,
@@ -133,25 +136,27 @@ func (a *Application) assemble(
 		options = append(options, WithWorker("receipt_receiver", rcptReceiver))
 	}
 
-	groups := catalog.groupNames()
-	pulls := make(map[string]*natsjs.PullConsumer, len(groups))
+	var pull *natsjs.PullConsumer
 	var quarantineStore *quarantine.Store
-	if len(groups) > 0 {
+	if subscription := config.Subscription; subscription != nil {
 		quarantineStore, err = quarantine.NewStore(a.txManager)
 		if err != nil {
 			return err
 		}
 		metricsConfig.Quarantine = quarantineStore
 		metricsConfig.InboxCounter = a.inbox
-		for _, group := range groups {
-			subscription := config.Subscriptions[group]
-			pull, err := natsjs.NewPullConsumer(js, natsjs.DefaultConsumerConfig(subscription.Stream, subscription.Consumer, identity.Env))
-			if err != nil {
-				return err
-			}
-			pulls[group] = pull
-			metricsConfig.Consumers[group] = pull
+		filters, err := catalog.filters(identity.Env)
+		if err != nil {
+			return err
 		}
+		cfg := natsjs.DefaultConsumerConfig(subscription.Stream, subscription.Consumer, identity.Env)
+		var precheck PrecheckFunc
+		pull, precheck, err = bindConsumer(js, cfg, "events", filters, config.autoMigrate)
+		if err != nil {
+			return err
+		}
+		options = append(options, WithPrecheck("consumer.events", precheck))
+		metricsConfig.Consumers[subscription.Consumer] = pull
 	}
 
 	metrics, err := NewMetrics(metricsConfig)
@@ -174,15 +179,12 @@ func (a *Application) assemble(
 		options = append(options, WithWorker("relay", worker))
 	}
 
-	replayers := make(map[string]quarantine.Replayer)
-	for _, group := range groups {
-		subscription := config.Subscriptions[group]
-		bindings := catalog.bindings(group, identity.Env)
-		options = append(options, WithPrecheck("consumer."+group, applicationConsumerPrecheck(pulls[group], catalog.registry, bindings)))
-		intakeScope := subscription.intakeScope(identity.ServiceAppId, group)
+	if subscription := config.Subscription; subscription != nil {
+		bindings := catalog.bindings(identity.Env)
+		intakeScope := subscription.intakeScope(identity.ServiceAppId)
 		hooks := metrics.ConsumerHooks()
 		hooks.StartProcessing = startConsumerTrace
-		runner, err := consumer.NewRunner(pulls[group], catalog.registry, a.txManager, consumer.Config{BatchSize: subscription.FetchBatch}, bindings,
+		runner, err := consumer.NewRunner(pull, catalog.registry, a.txManager, consumer.Config{BatchSize: subscription.FetchBatch}, bindings,
 			consumer.WithQuarantine(quarantineStore, consumer.DefaultQuarantineConfig(intakeScope)),
 			consumer.WithHooks(hooks),
 			consumer.WithReceiptOptions(receiptOpts),
@@ -190,14 +192,8 @@ func (a *Application) assemble(
 		if err != nil {
 			return err
 		}
-		for _, binding := range bindings {
-			replayers[binding.Subscription.ConsumerScope] = runner.ReplayQuarantined
-		}
-		options = append(options, WithWorker("consumer."+group, runner))
-	}
-
-	if quarantineStore != nil {
-		recovery, err := quarantine.NewWorker(quarantineStore, replayByScope(replayers),
+		options = append(options, WithWorker("consumer.events", runner))
+		recovery, err := quarantine.NewWorker(quarantineStore, runner.ReplayQuarantined,
 			quarantine.DefaultWorkerConfig(), quarantine.WithWorkerHooks(metrics.QuarantineWorkerHooks()))
 		if err != nil {
 			return err
@@ -215,17 +211,7 @@ func (a *Application) assemble(
 	return nil
 }
 
-func replayByScope(replayers map[string]quarantine.Replayer) quarantine.Replayer {
-	return func(ctx context.Context, record quarantine.Record) error {
-		scope := cmp.Or(record.TargetConsumerScope, record.ConsumerScope)
-		replay, exists := replayers[scope]
-		if !exists {
-			return fmt.Errorf("%w: no registered replay handler for %q", ErrInvalidConfig, scope)
-		}
-		return replay(ctx, record)
-	}
-}
-
+// natsReceiptPublisher 将回执投递适配到共用的 JetStream 发布器。
 type natsReceiptPublisher struct {
 	// pub 为向独立回执控制 Stream 发送消息的 JetStream 发布器。
 	pub *natsjs.Publisher
@@ -240,6 +226,7 @@ func (p *natsReceiptPublisher) Publish(ctx context.Context, subject, msgId strin
 	})
 }
 
+// natsReceiptSource 把控制通道的拉取结果交给回执归集任务。
 type natsReceiptSource struct {
 	// pull 为从发布方回执控制 Consumer 拉取消息的 JetStream 消费者。
 	pull *natsjs.PullConsumer

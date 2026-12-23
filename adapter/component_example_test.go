@@ -19,19 +19,13 @@ import (
 // - 成功与确定性业务拒绝（event.NewRejection）均通过独立回执控制通道反馈发布方，且不包含任何 Saga/DTM 依赖。
 func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 	orderCreated := event.EventDescriptor{
-		EventType:     "demo.order.created.v1",
-		MajorVersion:  1,
-		Domain:        "order",
-		EventName:     "created",
+		EventType:     "demo.order.v1.created",
 		Semantics:     event.SemanticsAppendFact,
 		ScopePolicy:   event.ScopePolicyTenantOnly,
 		AggregateType: "order",
 	}
 	orderCancelled := event.EventDescriptor{
-		EventType:     "demo.order.cancelled.v1",
-		MajorVersion:  1,
-		Domain:        "order",
-		EventName:     "cancelled",
+		EventType:     "demo.order.v1.cancelled",
 		Semantics:     event.SemanticsSnapshot,
 		ScopePolicy:   event.ScopePolicyTenantOnly,
 		AggregateType: "order",
@@ -76,9 +70,8 @@ func TestTwoAppsMultiHandlerAndSharedSubscriptionExample(t *testing.T) {
 	}
 
 	fulfillmentCatalog, err := adapter.RegisterEvents(
-		adapter.SubscribeResult("dispatch", "fulfillment.dispatch", orderCreated, dispatchHandler),
-		adapter.Subscribe("audit", "fulfillment.audit", orderCreated, auditHandler),
-		adapter.Subscribe("audit", "fulfillment.audit", orderCancelled, auditHandler),
+		adapter.SubscribeResult("fulfillment.dispatch", orderCreated, dispatchHandler),
+		adapter.Subscribe("fulfillment.audit", orderCancelled, auditHandler),
 	)
 	if err != nil {
 		t.Fatalf("fulfillment_app RegisterEvents: %v", err)

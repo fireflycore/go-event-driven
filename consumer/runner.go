@@ -14,6 +14,8 @@ import (
 // 仅在业务变更、执行结果和待发回执同事务提交成功后才发送传输 ACK；
 // 启用 quarantine 后，毒消息或超出业务失败预算时先在独立短事务提交 QUARANTINED，再执行 Term/ACK。
 type Runner struct {
+	// env 用于在分发前核验投递环境。
+	env string
 	// source 为拉取消息的 JetStream PullConsumer 抽象源。
 	source Source
 	// tx 为独占根事务边界的 gormx 本地事务执行器。
@@ -30,7 +32,7 @@ type Runner struct {
 	quarantineStore quarantine.IntakeStore
 	// quarantineCfg 为隔离策略与重试预算配置。
 	quarantineCfg QuarantineConfig
-	// intake 处理尚未匹配到业务订阅的隔离结果，使用接收组的默认职责。
+	// intake 处理尚未匹配到业务订阅的隔离结果，使用服务的默认隔离作用域。
 	intake *inbox.TransactionalProcessor
 	// receiptOpts 为同事务写入业务回执的运行身份配置。
 	receiptOpts inbox.ReceiptOptions
@@ -65,6 +67,7 @@ func NewRunner(
 
 	r := &Runner{
 		source: source,
+		env:    bindings[0].AllowedEnv,
 		tx:     tx,
 		cfg:    cfg,
 		routes: make(map[string]*compiledRoute, len(bindings)),
@@ -91,6 +94,9 @@ func NewRunner(
 	}
 
 	for _, b := range bindings {
+		if b.AllowedEnv != r.env {
+			return nil, fmt.Errorf("%w: one consumer requires a common environment", ErrInvalidBinding)
+		}
 		desc, err := registry.ValidateSubscription(b.Subscription)
 		if err != nil {
 			return nil, err
@@ -115,10 +121,9 @@ func NewRunner(
 			return nil, err
 		}
 		r.routes[desc.EventType] = &compiledRoute{
-			desc:       desc,
-			allowedEnv: b.AllowedEnv,
-			handler:    resolvedHandler,
-			processor:  proc,
+			desc:      desc,
+			handler:   resolvedHandler,
+			processor: proc,
 		}
 	}
 

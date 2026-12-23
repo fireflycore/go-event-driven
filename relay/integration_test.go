@@ -46,12 +46,9 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 	}
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.user.disabled.v1",
-		MajorVersion: 1,
-		Domain:       "user",
-		EventName:    "disabled",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "lhdht.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register descriptor: %v", err)
 	}
@@ -124,7 +121,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 			done <- worker.Run(runCtx)
 		}()
 
-		prepared, err := builder.Build("lhdht.user.disabled.v1", []byte(`{"uid":"u-wake"}`), event.BuildInput{
+		prepared, err := builder.Build("lhdht.user.v1.disabled", []byte(`{"uid":"u-wake"}`), event.BuildInput{
 			Scope: event.TenantScope("t1"),
 			Aggregate: event.AggregateRef{
 				Type:    "user",
@@ -175,7 +172,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 			if err := tx.InTx(ctx, func(txCtx context.Context) error {
 				return store.Append(
 					txCtx,
-					"lhdht.user.disabled.v1",
+					"lhdht.user.v1.disabled",
 					[]byte(fmt.Sprintf(`{"n":%d}`, i)),
 					outbox.WithTenant("t1"),
 					outbox.WithAggregate("user", fmt.Sprintf("u-conc-%d", i), uint64(i)),
@@ -231,7 +228,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 			targetId = id
 			return store.Append(
 				txCtx,
-				"lhdht.user.disabled.v1",
+				"lhdht.user.v1.disabled",
 				[]byte(`{"case":"fencing"}`),
 				outbox.WithEventId(id),
 				outbox.WithTenant("t1"),
@@ -306,7 +303,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 				*spec.dst = id
 				return store.Append(
 					txCtx,
-					"lhdht.user.disabled.v1",
+					"lhdht.user.v1.disabled",
 					[]byte(`{"case":"lifecycle"}`),
 					outbox.WithEventId(id),
 					outbox.WithTenant("t1"),

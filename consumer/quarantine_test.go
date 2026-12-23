@@ -107,12 +107,9 @@ func TestRunnerResolvesOnlyPendingRetriesOnRejection(t *testing.T) {
 func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.user.disabled.v1",
-		MajorVersion: 1,
-		Domain:       "user",
-		EventName:    "disabled",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "lhdht.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -123,7 +120,7 @@ func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new builder: %v", err)
 	}
-	prepared, err := builder.Build("lhdht.user.disabled.v1", []byte(`{"u":"1"}`), event.BuildInput{
+	prepared, err := builder.Build("lhdht.user.v1.disabled", []byte(`{"u":"1"}`), event.BuildInput{
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",
@@ -154,7 +151,7 @@ func TestRunnerQuarantineFailureBudgetAndSafetyInvariants(t *testing.T) {
 			{
 				Subscription: event.SubscriptionDescriptor{
 					ConsumerScope: "authz.user_projection",
-					EventType:     "lhdht.user.disabled.v1",
+					EventType:     "lhdht.user.v1.disabled",
 					HandlerMode:   event.HandlerModeTransactional,
 					Capabilities: event.SubscriptionCapabilities{
 						MaxDeliver: -1,

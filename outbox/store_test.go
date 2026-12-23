@@ -223,10 +223,7 @@ func newTestBuilder(t testing.TB) *event.Builder {
 	t.Helper()
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:            "lhdht.user.disabled.v1",
-		MajorVersion:         1,
-		Domain:               "user",
-		EventName:            "disabled",
+		EventType:            "lhdht.user.v1.disabled",
 		Semantics:            event.SemanticsSnapshot,
 		ScopePolicy:          event.ScopePolicyTenantOnly,
 		AggregateType:        "app_user",
@@ -235,12 +232,9 @@ func newTestBuilder(t testing.TB) *event.Builder {
 		t.Fatalf("register tenant event: %v", err)
 	}
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.system.config_updated.v1",
-		MajorVersion: 1,
-		Domain:       "system",
-		EventName:    "config_updated",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyGlobalOnly,
+		EventType:   "lhdht.system.v1.config_updated",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyGlobalOnly,
 	}); err != nil {
 		t.Fatalf("register global event: %v", err)
 	}
@@ -334,7 +328,7 @@ func TestStoreAppendCommitRollbackAndNestedRollbackOnly(t *testing.T) {
 			if err := mgr.InTx(txCtx, func(innerCtx context.Context) error {
 				return ob.Append(
 					innerCtx,
-					"lhdht.user.disabled.v1",
+					"lhdht.user.v1.disabled",
 					rawPayload,
 					outbox.WithTenant("tenant_1"),
 					outbox.WithAggregate("app_user", "console:u1", 12),
@@ -408,7 +402,7 @@ func TestStoreAppendCommitRollbackAndNestedRollbackOnly(t *testing.T) {
 		err = mgr.InTx(context.Background(), func(txCtx context.Context) error {
 			if err := store.Append(
 				txCtx,
-				"lhdht.user.disabled.v1",
+				"lhdht.user.v1.disabled",
 				[]byte("p"),
 				outbox.WithTenant("tenant_1"),
 				outbox.WithAggregate("app_user", "console:u1", 1),
@@ -449,7 +443,7 @@ func TestStoreAppendCommitRollbackAndNestedRollbackOnly(t *testing.T) {
 		err = mgr.InTx(context.Background(), func(outerCtx context.Context) error {
 			if err := store.Append(
 				outerCtx,
-				"lhdht.user.disabled.v1",
+				"lhdht.user.v1.disabled",
 				[]byte("outer"),
 				outbox.WithTenant("tenant_1"),
 				outbox.WithAggregate("app_user", "console:u1", 1),
@@ -459,7 +453,7 @@ func TestStoreAppendCommitRollbackAndNestedRollbackOnly(t *testing.T) {
 			_ = mgr.InTx(outerCtx, func(innerCtx context.Context) error {
 				if err := store.Append(
 					innerCtx,
-					"lhdht.user.disabled.v1",
+					"lhdht.user.v1.disabled",
 					[]byte("inner"),
 					outbox.WithTenant("tenant_1"),
 					outbox.WithAggregate("app_user", "console:u1", 2),
@@ -511,7 +505,7 @@ func TestStoreRejectsNoTxCrossDBExpiredAndTamperedPrepared(t *testing.T) {
 	// 1. 无事务上下文必须拒绝，且无任何 SQL 旁路写入。
 	err = storeA.Append(
 		context.Background(),
-		"lhdht.user.disabled.v1",
+		"lhdht.user.v1.disabled",
 		[]byte("no-tx"),
 		outbox.WithTenant("tenant_1"),
 		outbox.WithAggregate("app_user", "console:u1", 1),
@@ -524,7 +518,7 @@ func TestStoreRejectsNoTxCrossDBExpiredAndTamperedPrepared(t *testing.T) {
 	err = mgrB.InTx(context.Background(), func(txCtxB context.Context) error {
 		appendErr := storeA.Append(
 			txCtxB,
-			"lhdht.user.disabled.v1",
+			"lhdht.user.v1.disabled",
 			[]byte("cross-db"),
 			outbox.WithTenant("tenant_1"),
 			outbox.WithAggregate("app_user", "console:u1", 1),
@@ -539,7 +533,7 @@ func TestStoreRejectsNoTxCrossDBExpiredAndTamperedPrepared(t *testing.T) {
 	}
 
 	// 3. 篡改 PreparedEvent 在活跃事务中也必须拒绝且不落盘。
-	prepared, err := builder.Build("lhdht.user.disabled.v1", []byte("orig"), event.BuildInput{
+	prepared, err := builder.Build("lhdht.user.v1.disabled", []byte("orig"), event.BuildInput{
 		Scope: event.TenantScope("tenant_1"),
 		Aggregate: event.AggregateRef{
 			Type:    "app_user",
@@ -567,7 +561,7 @@ func TestStoreRejectsNoTxCrossDBExpiredAndTamperedPrepared(t *testing.T) {
 	// 4. 已提交的过期事务上下文必须拒绝。
 	err = storeA.Append(
 		expiredCommittedCtx,
-		"lhdht.user.disabled.v1",
+		"lhdht.user.v1.disabled",
 		[]byte("expired-commit"),
 		outbox.WithTenant("tenant_1"),
 		outbox.WithAggregate("app_user", "console:u1", 2),
@@ -584,7 +578,7 @@ func TestStoreRejectsNoTxCrossDBExpiredAndTamperedPrepared(t *testing.T) {
 	})
 	err = storeA.Append(
 		expiredRolledBackCtx,
-		"lhdht.user.disabled.v1",
+		"lhdht.user.v1.disabled",
 		[]byte("expired-rollback"),
 		outbox.WithTenant("tenant_1"),
 		outbox.WithAggregate("app_user", "console:u1", 3),
@@ -634,7 +628,7 @@ func TestStoreWakeupCoalescingNonBlockingAndOptionValidation(t *testing.T) {
 			err := mgr.InTx(context.Background(), func(txCtx context.Context) error {
 				return store.Append(
 					txCtx,
-					"lhdht.system.config_updated.v1",
+					"lhdht.system.v1.config_updated",
 					[]byte("cfg"),
 					outbox.WithGlobalScope(),
 					outbox.WithAggregate("system_config", "global", i),
@@ -664,7 +658,7 @@ func TestStoreWakeupCoalescingNonBlockingAndOptionValidation(t *testing.T) {
 	err = mgr.InTx(context.Background(), func(txCtx context.Context) error {
 		if err := store.Append(
 			txCtx,
-			"lhdht.user.disabled.v1",
+			"lhdht.user.v1.disabled",
 			[]byte("p"),
 			outbox.WithTenant("t1"),
 			outbox.WithGlobalScope(),
@@ -673,7 +667,7 @@ func TestStoreWakeupCoalescingNonBlockingAndOptionValidation(t *testing.T) {
 		}
 		if err := store.Append(
 			txCtx,
-			"lhdht.user.disabled.v1",
+			"lhdht.user.v1.disabled",
 			[]byte("p"),
 			outbox.WithTenant("t1"),
 			outbox.WithAggregate("app_user", "console:u1", 1),
@@ -701,7 +695,7 @@ func TestStoreWakeupCoalescingNonBlockingAndOptionValidation(t *testing.T) {
 	err = mgr.InTx(context.Background(), func(txCtx context.Context) error {
 		return panicStore.Append(
 			txCtx,
-			"lhdht.user.disabled.v1",
+			"lhdht.user.v1.disabled",
 			[]byte("p"),
 			outbox.WithTenant("t1"),
 			outbox.WithAggregate("app_user", "console:u1", 1),
@@ -731,7 +725,7 @@ func BenchmarkAppendWithId(b *testing.B) {
 	b.SetBytes(int64(len(payload)))
 	err = manager.InRootTx(b.Context(), func(ctx context.Context) error {
 		for b.Loop() {
-			if _, err := store.AppendWithId(ctx, "lhdht.user.disabled.v1", payload,
+			if _, err := store.AppendWithId(ctx, "lhdht.user.v1.disabled", payload,
 				outbox.WithTenant("tenant_1"), outbox.WithAggregate("app_user", "tenant_1:user", 1)); err != nil {
 				return err
 			}

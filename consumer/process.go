@@ -67,11 +67,24 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 		return err
 	}
 
+	if parts.Env != r.env {
+		err = fmt.Errorf("%w: unexpected environment %q", ErrUntrustedOrigin, parts.Env)
+		r.reportFailure(ctx, d, "verify_origin", err)
+		r.handlePoisonMessage(ctx, d, processor, nil, "UNTRUSTED_ORIGIN", err)
+		return err
+	}
+
 	route, ok := r.routes[env.EventType]
 	if !ok {
+		if err = event.ValidateEnvelopeRoute(env, parts); err != nil {
+			r.reportFailure(ctx, d, "validate_binding", err)
+			r.handlePoisonMessage(ctx, d, processor, env, "BINDING_MISMATCH", err)
+			return err
+		}
+		// 订阅迁移可能先于新实例上线。旧实例不占用业务失败预算，也不写失败回执。
 		err = fmt.Errorf("%w: %q", ErrUnboundEvent, env.EventType)
 		r.reportFailure(ctx, d, "lookup_route", err)
-		r.handlePoisonMessage(ctx, d, processor, env, "UNBOUND_EVENT", err)
+		r.nakWithDelay(ctx, d, r.cfg.RetryDelay)
 		return err
 	}
 	processor = route.processor
@@ -80,14 +93,6 @@ func (r *Runner) processDelivery(ctx context.Context, d Delivery) (retErr error)
 	if err := event.ValidateEnvelopeBinding(env, route.desc, d.Subject()); err != nil {
 		r.reportFailure(ctx, d, "validate_binding", err)
 		r.handlePoisonMessage(ctx, d, processor, env, "BINDING_MISMATCH", err)
-		return err
-	}
-
-	// 仅核验路由环境一致性，不实施事件级来源白名单或租户消息 ACL。
-	if parts.Env != route.allowedEnv {
-		err = fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.allowedEnv)
-		r.reportFailure(ctx, d, "verify_env", err)
-		r.handlePoisonMessage(ctx, d, processor, env, "ENV_MISMATCH", err)
 		return err
 	}
 

@@ -10,7 +10,7 @@ import (
 )
 
 // ReplayQuarantined 使用原事件标识重新执行事务型订阅。
-// 只有解码失败或未匹配订阅的接收记录，才允许按审计命令切换到指定订阅。
+// 只有解码失败的接收记录，才允许按审计命令切换到指定订阅。
 func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) (err error) {
 	if err := inbox.RequireNoTransaction(ctx, r.tx); err != nil {
 		return err
@@ -37,7 +37,7 @@ func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) (
 	}
 	if targetScope != rec.ConsumerScope {
 		if rec.LastCommandId == nil || *rec.LastCommandId == "" ||
-			(rec.ReasonCode != "UNBOUND_EVENT" && rec.ReasonCode != "DECODE_ERROR") {
+			rec.ReasonCode != "DECODE_ERROR" {
 			return fmt.Errorf("%w: scope mapping requires an audited intake redrive", ErrInvalidBinding)
 		}
 	}
@@ -48,8 +48,8 @@ func (r *Runner) ReplayQuarantined(ctx context.Context, rec quarantine.Record) (
 	if err := event.ValidateEnvelopeBinding(env, route.desc, rec.Subject); err != nil {
 		return err
 	}
-	if parts.Env != route.allowedEnv {
-		return fmt.Errorf("%w: subject env %q != allowed %q", ErrUntrustedOrigin, parts.Env, route.allowedEnv)
+	if parts.Env != r.env {
+		return fmt.Errorf("%w: unexpected environment %q", ErrUntrustedOrigin, parts.Env)
 	}
 
 	var res inbox.ProcessResult

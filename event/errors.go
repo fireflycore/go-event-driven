@@ -39,7 +39,7 @@ var (
 	// ErrInvalidTraceContext 表示 W3C trace_id / span_id 格式非法。
 	ErrInvalidTraceContext = errors.New("event: invalid trace context")
 
-	// ErrInvalidPayload 表示事件载荷为空、类型不匹配或 信封编解码失败。
+	// ErrInvalidPayload 表示信封缺失或编解码失败，领域载荷本身可以为空。
 	ErrInvalidPayload = errors.New("event: invalid payload")
 
 	// ErrExtensionNotAllowed 表示扩展键不在允许的白名单中。
@@ -57,13 +57,13 @@ var (
 	// ErrDuplicateDescriptor 表示同一事件类型及描述重复注册。
 	ErrDuplicateDescriptor = errors.New("event: duplicate event descriptor")
 
-	// ErrDescriptorConflict 表示同一事件类型或 Subject 路由存在冲突描述。
+	// ErrDescriptorConflict 表示同一事件类型的契约声明不一致。
 	ErrDescriptorConflict = errors.New("event: conflicting event descriptor mapping")
 
 	// ErrUnregisteredEvent 表示消息或事件类型尚未在 Registry 中显式注册。
 	ErrUnregisteredEvent = errors.New("event: unregistered event")
 
-	// ErrEnvelopeMismatch 表示 Envelope、EventDescriptor 与 Subject 之间的身份或路由不一致。
+	// ErrEnvelopeMismatch 表示信封的契约版本、路由或构建快照不一致。
 	ErrEnvelopeMismatch = errors.New("event: envelope does not match descriptor or subject")
 
 	// ErrUnsupportedSemantics 表示当前阶段不支持所请求的消费语义。

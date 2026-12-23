@@ -34,7 +34,7 @@ func TestReceiptPublisherUsesControlSubjectAndBrokerAcknowledgement(t *testing.T
 	if err := publisher.Publish(context.Background(), message); err == nil {
 		t.Fatal("wrong stream acknowledgement was accepted")
 	}
-	message.Subject = "evt.dev.orders.order.created.v1._global"
+	message.Subject = "evt.dev.demo.order.v1.created._global"
 	if err := publisher.Publish(context.Background(), message); err == nil {
 		t.Fatal("receipt publisher accepted a business event subject")
 	}

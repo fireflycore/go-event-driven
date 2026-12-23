@@ -158,7 +158,7 @@ func sampleEnvelope(t *testing.T) *event.Envelope {
 	}
 	return &event.Envelope{
 		EventId:          id,
-		EventType:        "demo.order.created.v1",
+		EventType:        "demo.order.v1.created",
 		PayloadVersion:   "v1",
 		SpecVersion:      event.SpecVersionV1,
 		SourceAppId:      "order_svc",

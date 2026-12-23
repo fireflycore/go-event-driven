@@ -97,10 +97,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 
 	reg := event.NewRegistry()
 	desc := event.EventDescriptor{
-		EventType:            "lhdht.order.created.v1",
-		MajorVersion:         1,
-		Domain:               "order",
-		EventName:            "created",
+		EventType:            "lhdht.order.v1.created",
 		Semantics:            event.SemanticsSnapshot,
 		ScopePolicy:          event.ScopePolicyTenantOnly,
 		AggregateType:        "app_order",
@@ -143,7 +140,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 			t.Fatalf("marshal payload: %v", err)
 		}
 
-		prepared, err := builder.Build("lhdht.order.created.v1", payload, event.BuildInput{
+		prepared, err := builder.Build("lhdht.order.v1.created", payload, event.BuildInput{
 			Scope: event.TenantScope("tenant_alpha"),
 			Aggregate: event.AggregateRef{
 				Type:    "app_order",
@@ -246,7 +243,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 			}
 			if err := storeA.Append(
 				txCtx,
-				"lhdht.order.created.v1",
+				"lhdht.order.v1.created",
 				[]byte(`{"order_id":"ord-rollback"}`),
 				outbox.WithTenant("tenant_alpha"),
 				outbox.WithAggregate("app_order", "console:ord-rollback", 1),
@@ -290,7 +287,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 			}
 			if err := storeA.Append(
 				outerCtx,
-				"lhdht.order.created.v1",
+				"lhdht.order.v1.created",
 				[]byte(`{"order_id":"ord-outer-1"}`),
 				outbox.WithTenant("tenant_alpha"),
 				outbox.WithAggregate("app_order", "console:ord-outer-1", 1),
@@ -313,7 +310,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 				}
 				if err := storeA.Append(
 					innerCtx,
-					"lhdht.order.created.v1",
+					"lhdht.order.v1.created",
 					[]byte(`{"order_id":"ord-inner-dirty"}`),
 					outbox.WithTenant("tenant_alpha"),
 					outbox.WithAggregate("app_order", "console:ord-inner-dirty", 2),
@@ -357,7 +354,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 		// 1. 无事务
 		if err := storeA.Append(
 			ctx,
-			"lhdht.order.created.v1",
+			"lhdht.order.v1.created",
 			[]byte(`{"case":"no-tx"}`),
 			outbox.WithTenant("tenant_alpha"),
 			outbox.WithAggregate("app_order", "console:ord-notx", 1),
@@ -369,7 +366,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 		err := mgrB.InTx(ctx, func(txCtxB context.Context) error {
 			if err := storeA.Append(
 				txCtxB,
-				"lhdht.order.created.v1",
+				"lhdht.order.v1.created",
 				[]byte(`{"case":"cross-db"}`),
 				outbox.WithTenant("tenant_alpha"),
 				outbox.WithAggregate("app_order", "console:ord-cross", 1),
@@ -392,7 +389,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 		}
 		if err := storeA.Append(
 			committedCtx,
-			"lhdht.order.created.v1",
+			"lhdht.order.v1.created",
 			[]byte(`{"case":"expired-commit"}`),
 			outbox.WithTenant("tenant_alpha"),
 			outbox.WithAggregate("app_order", "console:ord-exp1", 1),
@@ -407,7 +404,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 		})
 		if err := storeA.Append(
 			rolledBackCtx,
-			"lhdht.order.created.v1",
+			"lhdht.order.v1.created",
 			[]byte(`{"case":"expired-rollback"}`),
 			outbox.WithTenant("tenant_alpha"),
 			outbox.WithAggregate("app_order", "console:ord-exp2", 1),
@@ -438,7 +435,7 @@ func TestRemotePostgreSQLTransactionalOutbox(t *testing.T) {
 				err := mgrA.InTx(ctx, func(txCtx context.Context) error {
 					return storeA.Append(
 						txCtx,
-						"lhdht.order.created.v1",
+						"lhdht.order.v1.created",
 						[]byte(fmt.Sprintf(`{"seq":%d}`, i)),
 						outbox.WithTenant("tenant_alpha"),
 						outbox.WithAggregate("app_order", fmt.Sprintf("console:ord-wake-%d", i), uint64(i)),

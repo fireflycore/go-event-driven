@@ -19,12 +19,9 @@ func regressionFixture(t *testing.T) (*event.Registry, *event.PreparedEvent) {
 	t.Helper()
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.user.disabled.v1",
-		MajorVersion: 1,
-		Domain:       "user",
-		EventName:    "disabled",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "lhdht.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +32,7 @@ func regressionFixture(t *testing.T) (*event.Registry, *event.PreparedEvent) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := builder.Build("lhdht.user.disabled.v1", []byte("{}"), event.BuildInput{
+	prepared, err := builder.Build("lhdht.user.v1.disabled", []byte("{}"), event.BuildInput{
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",
@@ -54,7 +51,7 @@ func regressionBinding(handler inbox.TransactionalHandler) []consumer.RouteBindi
 		{
 			Subscription: event.SubscriptionDescriptor{
 				ConsumerScope: "authz.user_projection",
-				EventType:     "lhdht.user.disabled.v1",
+				EventType:     "lhdht.user.v1.disabled",
 				HandlerMode:   event.HandlerModeTransactional,
 			},
 			AllowedEnv: "it_m1",
@@ -206,7 +203,7 @@ func TestReplayRequiresExplicitAuditedTargetForIntakeScope(t *testing.T) {
 		ConsumerScope: "authz.intake",
 		Subject:       prepared.Subject,
 		RawPayload:    prepared.EnvelopeBytes,
-		ReasonCode:    "UNBOUND_EVENT",
+		ReasonCode:    "DECODE_ERROR",
 	}
 	if err := runner.ReplayQuarantined(context.Background(), rec); !errors.Is(err, consumer.ErrInvalidBinding) {
 		t.Fatalf("implicit remapping must fail: %v", err)
@@ -223,5 +220,48 @@ func TestReplayRequiresExplicitAuditedTargetForIntakeScope(t *testing.T) {
 	rec.ReasonCode = "BUSINESS_FAILURE"
 	if err := runner.ReplayQuarantined(context.Background(), rec); !errors.Is(err, consumer.ErrInvalidBinding) {
 		t.Fatalf("business failures cannot change established responsibility: %v", err)
+	}
+}
+
+func TestOnlyValidNewRoutesWaitForUpgradedConsumer(t *testing.T) {
+	reg, prepared := regressionFixture(t)
+	bindings := regressionBinding(func(context.Context, *event.Envelope) error { t.Fatal("unexpected dispatch"); return nil })
+
+	intake := &stubQuarantineIntake{}
+	runner, err := consumer.NewRunner(&stubSource{}, reg, newStubTxManager(t), consumer.DefaultConfig(), bindings,
+		consumer.WithQuarantine(intake, consumer.DefaultQuarantineConfig("intake")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := event.UnmarshalEnvelope(prepared.EnvelopeBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.EventType = "lhdht.user.v1.created"
+	raw, err := event.MarshalEnvelope(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		subject string
+		want    error
+	}{
+		{"evt.it_m1.lhdht.user.v1.created.t1", consumer.ErrUnboundEvent},
+		{"evt.it_m1.foreign.user.v1.created.t1", event.ErrEnvelopeMismatch},
+		{"evt.other.lhdht.user.v1.created.t1", consumer.ErrUntrustedOrigin},
+		{prepared.Subject, event.ErrEnvelopeMismatch},
+		{"evt.it_m1.lhdht.user.v1.created.t2", event.ErrEnvelopeMismatch},
+	} {
+		d := &stubDelivery{subject: tc.subject, data: raw}
+		if err := runner.ProcessDelivery(t.Context(), d); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: %v", tc.subject, err)
+		}
+		retry := tc.want == consumer.ErrUnboundEvent
+		if d.acked || d.termed == retry || d.naked != retry || (retry && d.nakDelay <= 0) {
+			t.Fatalf("wrong disposition: %+v", d)
+		}
+	}
+	if intake.quarantineCalls != 4 || intake.recordCalls != 0 {
+		t.Fatalf("unexpected intake: %+v", intake)
 	}
 }

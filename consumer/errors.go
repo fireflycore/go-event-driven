@@ -15,7 +15,7 @@ var (
 	// ErrInvalidConfig 表示 Consumer Runner 配置非法。
 	ErrInvalidConfig = errors.New("consumer: invalid config")
 
-	// ErrInvalidBinding 表示订阅路由绑定缺少必需字段（例如 AllowedEnv / AllowedSourceAppIds / Handler）。
+	// ErrInvalidBinding 表示订阅路由绑定缺少必需字段（例如 AllowedEnv / Handler）。
 	ErrInvalidBinding = errors.New("consumer: invalid route binding")
 
 	// ErrDuplicateBinding 表示同一 event_type 在同一 Runner 中重复绑定。
@@ -27,6 +27,6 @@ var (
 	// ErrUnboundEvent 表示收到的消息 event_type 未在当前 Runner 订阅路由中注册。
 	ErrUnboundEvent = errors.New("consumer: event_type not bound to runner")
 
-	// ErrUntrustedOrigin 表示消息 Subject 的环境槽位或提供方身份不在允许的部署绑定白名单中。
-	ErrUntrustedOrigin = errors.New("consumer: untrusted event env or source_app_id")
+	// ErrUntrustedOrigin 表示消息主题中的环境与当前服务环境不符。
+	ErrUntrustedOrigin = errors.New("consumer: unexpected event environment")
 )

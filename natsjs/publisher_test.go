@@ -75,7 +75,7 @@ func TestPublisherVerifyBindingAndErrorClassification(t *testing.T) {
 			Sequence: 1,
 		},
 	}
-	pub, err := newPublisherWithClient(client, DefaultPublisherConfig("FF_IT_M1_EVENTS", "evt.it_m1.firefly_it."))
+	pub, err := newPublisherWithClient(client, DefaultPublisherConfig("FF_IT_M1_EVENTS", "evt.it_m1.lhdht."))
 	if err != nil {
 		t.Fatalf("newPublisherWithClient failed: %v", err)
 	}
@@ -116,8 +116,8 @@ func TestPublisherVerifyBindingAndErrorClassification(t *testing.T) {
 	}
 	msg := relay.Message{
 		EventId:       id,
-		Subject:       "evt.it_m1.firefly_it.user.disabled.v1.tenant1",
-		EventType:     "lhdht.user.disabled.v1",
+		Subject:       "evt.it_m1.lhdht.user.v1.disabled.tenant1",
+		EventType:     "lhdht.user.v1.disabled",
 		EnvelopeBytes: []byte(`{"spec_version":"1.0"}`),
 	}
 	if err := pub.Publish(context.Background(), msg); err != nil {
@@ -129,7 +129,7 @@ func TestPublisherVerifyBindingAndErrorClassification(t *testing.T) {
 
 	// 5. 跨前缀越权 Subject 在客户端预检拦截。
 	badPrefixMsg := msg
-	badPrefixMsg.Subject = "evt.it_m1.other_app.user.disabled.v1.tenant1"
+	badPrefixMsg.Subject = "evt.it_m1.other_app.user.v1.disabled.tenant1"
 	if err := pub.Publish(context.Background(), badPrefixMsg); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("expected ErrPermissionDenied for disallowed prefix, got %v", err)
 	}

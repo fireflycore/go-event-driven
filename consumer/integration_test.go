@@ -77,7 +77,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 		}
 	})
 
-	subjectPrefix := fmt.Sprintf("evt.%s.%s.", cfg.Env, cfg.ProviderAppId)
+	subjectPrefix := fmt.Sprintf("evt.%s.it.", cfg.Env)
 	jsPublisher, err := natsjs.NewPublisher(js, natsjs.DefaultPublisherConfig(cfg.Stream, subjectPrefix))
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
@@ -100,10 +100,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 	// 3. 注册事件描述符（包含兼容同槽位历史 ping 事件 + 本轮快照投影事件）。
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:            "it.user.snapshot_updated.v1",
-		MajorVersion:         1,
-		Domain:               "user",
-		EventName:            "snapshot_updated",
+		EventType:            "it.user.v1.snapshot_updated",
 		Semantics:            event.SemanticsSnapshot,
 		ScopePolicy:          event.ScopePolicyTenantOnly,
 		AggregateType:        "app_user",
@@ -112,19 +109,16 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 		t.Fatalf("register snapshot event: %v", err)
 	}
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "it.relay.pinged.v1",
-		MajorVersion: 1,
-		Domain:       "relay",
-		EventName:    "pinged",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "it.relay.v1.pinged",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register ping event: %v", err)
 	}
 
 	builder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          cfg.Env,
-		ServiceAppId: cfg.ProviderAppId,
+		ServiceAppId: cfg.ServiceAppId,
 	}, reg)
 	if err != nil {
 		t.Fatalf("NewBuilder: %v", err)
@@ -190,7 +184,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 			{
 				Subscription: event.SubscriptionDescriptor{
 					ConsumerScope: "e2e.user_projection",
-					EventType:     "it.user.snapshot_updated.v1",
+					EventType:     "it.user.v1.snapshot_updated",
 					HandlerMode:   event.HandlerModeTransactional,
 					Capabilities: event.SubscriptionCapabilities{
 						MaxDeliver: -1,
@@ -234,7 +228,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 			{
 				Subscription: event.SubscriptionDescriptor{
 					ConsumerScope: "e2e.ping_drain",
-					EventType:     "it.relay.pinged.v1",
+					EventType:     "it.relay.v1.pinged",
 					HandlerMode:   event.HandlerModeTransactional,
 					Capabilities: event.SubscriptionCapabilities{
 						MaxDeliver: -1,
@@ -286,7 +280,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 	if err := tx.InTx(ctx, func(txCtx context.Context) error {
 		return outboxStore.Append(
 			txCtx,
-			"it.user.snapshot_updated.v1",
+			"it.user.v1.snapshot_updated",
 			v12Payload,
 			outbox.WithEventId(v12Id),
 			outbox.WithTenant("tenant_e2e"),
@@ -311,7 +305,7 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 	if err := tx.InTx(ctx, func(txCtx context.Context) error {
 		return outboxStore.Append(
 			txCtx,
-			"it.user.snapshot_updated.v1",
+			"it.user.v1.snapshot_updated",
 			v11Payload,
 			outbox.WithEventId(v11Id),
 			outbox.WithTenant("tenant_e2e"),
@@ -346,9 +340,9 @@ func TestOutboxRelaySnapshotConsumerPostgresAndNATS(t *testing.T) {
 	}
 	dupEnv := &event.Envelope{
 		EventId:          v12Id,
-		EventType:        "it.user.snapshot_updated.v1",
+		EventType:        "it.user.v1.snapshot_updated",
 		SpecVersion:      event.SpecVersionV1,
-		SourceAppId:      cfg.ProviderAppId,
+		SourceAppId:      cfg.ServiceAppId,
 		TenantId:         "tenant_e2e",
 		AggregateType:    "app_user",
 		AggregateId:      targetAggId,

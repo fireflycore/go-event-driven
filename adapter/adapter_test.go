@@ -175,12 +175,9 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.user.disabled.v1",
-		Domain:       "user",
-		EventName:    "disabled",
-		MajorVersion: 1,
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "lhdht.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register descriptor: %v", err)
 	}
@@ -224,12 +221,12 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 	mismatchCtx := service.WithContext(context.Background(), &service.Context{
 		ServiceAppId: "wrong_service",
 	})
-	if err := adapter.Append(mismatchCtx, "lhdht.user.disabled.v1", []byte(`{"id":"u1"}`)); !errors.Is(err, ErrServiceAppMismatch) {
+	if err := adapter.Append(mismatchCtx, "lhdht.user.v1.disabled", []byte(`{"id":"u1"}`)); !errors.Is(err, ErrServiceAppMismatch) {
 		t.Fatalf("expected ErrServiceAppMismatch, got %v", err)
 	}
 
 	// 2. 正常调用 OutboxAdapter.Append 生成 Producer Span 并写入归因与 TraceId/SpanId。
-	if err := adapter.Append(baseCtx, "lhdht.user.disabled.v1", []byte(`{"secret":"payload-must-not-be-in-span"}`)); err != nil {
+	if err := adapter.Append(baseCtx, "lhdht.user.v1.disabled", []byte(`{"secret":"payload-must-not-be-in-span"}`)); err != nil {
 		t.Fatalf("adapter.Append failed: %v", err)
 	}
 	if base.lastCtx.Value(txKey{}) != "tx-handle-1" {
@@ -300,7 +297,7 @@ func TestOutboxAdapterAndConsumerSpanLink(t *testing.T) {
 			linkSC.TraceID(), linkSC.SpanID(), prodSpan.SpanContext.TraceID(), prodSpan.SpanContext.SpanID())
 	}
 	for _, attr := range consSpan.Attributes {
-		if strings.Contains(attr.Value.Emit(), "payload-must-not-be-in-span") {
+		if strings.Contains(attr.Value.String(), "payload-must-not-be-in-span") {
 			t.Fatalf("span attribute leaked raw payload: %v", attr)
 		}
 	}
@@ -427,16 +424,16 @@ func TestMetricsAndHooks(t *testing.T) {
 	rh := m.RelayHooks()
 	rh.OnPublished(context.Background(), outbox.ClaimedRecord{
 		Id:        "evt-1",
-		EventType: "lhdht.user.disabled.v1",
+		EventType: "lhdht.user.v1.disabled",
 	})
 	rh.OnDead(context.Background(), outbox.ClaimedRecord{
 		Id:        "evt-2",
-		EventType: "lhdht.user.disabled.v1",
+		EventType: "lhdht.user.v1.disabled",
 	}, errors.New("discard_new"))
 
 	ch := m.ConsumerHooks()
 	ch.OnProcessed(context.Background(), &event.Envelope{
-		EventType:   "lhdht.user.disabled.v1",
+		EventType:   "lhdht.user.v1.disabled",
 		SourceAppId: "lhdht_user",
 	}, nil)
 	ch.OnQuarantined(context.Background(), nil, quarantine.FailureDecision{

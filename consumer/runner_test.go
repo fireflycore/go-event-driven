@@ -72,7 +72,7 @@ type stubSQLState struct {
 type stubSQLConnector struct{ state *stubSQLState }
 
 func (c stubSQLConnector) Connect(context.Context) (driver.Conn, error) {
-	return stubSQLConn{state: c.state}, nil
+	return stubSQLConn(c), nil
 }
 func (stubSQLConnector) Driver() driver.Driver { return stubSQLDriver{} }
 
@@ -175,28 +175,19 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 	reg := event.NewRegistry()
 	for _, desc := range []event.EventDescriptor{
 		{
-			EventType:    "lhdht.user.disabled.v1",
-			MajorVersion: 1,
-			Domain:       "user",
-			EventName:    "disabled",
-			Semantics:    event.SemanticsSnapshot,
-			ScopePolicy:  event.ScopePolicyTenantOnly,
+			EventType:   "lhdht.user.v1.disabled",
+			Semantics:   event.SemanticsSnapshot,
+			ScopePolicy: event.ScopePolicyTenantOnly,
 		},
 		{
-			EventType:    "lhdht.role.grant_changed.v1",
-			MajorVersion: 1,
-			Domain:       "role",
-			EventName:    "grant_changed",
-			Semantics:    event.SemanticsDelta,
-			ScopePolicy:  event.ScopePolicyTenantOnly,
+			EventType:   "lhdht.role.v1.grant_changed",
+			Semantics:   event.SemanticsDelta,
+			ScopePolicy: event.ScopePolicyTenantOnly,
 		},
 		{
-			EventType:    "lhdht.policy.invalidated.v1",
-			MajorVersion: 1,
-			Domain:       "policy",
-			EventName:    "invalidated",
-			Semantics:    event.SemanticsInvalidation,
-			ScopePolicy:  event.ScopePolicyTenantOnly,
+			EventType:   "lhdht.policy.v1.invalidated",
+			Semantics:   event.SemanticsInvalidation,
+			ScopePolicy: event.ScopePolicyTenantOnly,
 		},
 	} {
 		if err := reg.Register(desc); err != nil {
@@ -213,7 +204,7 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 		{
 			Subscription: event.SubscriptionDescriptor{
 				ConsumerScope: "authz.delta",
-				EventType:     "lhdht.role.grant_changed.v1",
+				EventType:     "lhdht.role.v1.grant_changed",
 				HandlerMode:   event.HandlerModeTransactional,
 				Capabilities: event.SubscriptionCapabilities{
 					MaxDeliver: -1,
@@ -230,7 +221,7 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 		{
 			Subscription: event.SubscriptionDescriptor{
 				ConsumerScope: "authz.delta",
-				EventType:     "lhdht.role.grant_changed.v1",
+				EventType:     "lhdht.role.v1.grant_changed",
 				HandlerMode:   event.HandlerModeTransactional,
 				Capabilities: event.SubscriptionCapabilities{
 					HasDeltaGapRecovery: true,
@@ -249,7 +240,7 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 		{
 			Subscription: event.SubscriptionDescriptor{
 				ConsumerScope: "authz.invalidation",
-				EventType:     "lhdht.policy.invalidated.v1",
+				EventType:     "lhdht.policy.v1.invalidated",
 				HandlerMode:   event.HandlerModeTransactional,
 				Capabilities: event.SubscriptionCapabilities{
 					HasWatermarkedSnapshotPort: true,
@@ -268,7 +259,7 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 		{
 			Subscription: event.SubscriptionDescriptor{
 				ConsumerScope: "notify.email",
-				EventType:     "lhdht.user.disabled.v1",
+				EventType:     "lhdht.user.v1.disabled",
 				HandlerMode:   event.HandlerModeEffect,
 				Capabilities: event.SubscriptionCapabilities{
 					HasEffectResultClassifier: true,
@@ -290,7 +281,7 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 		{
 			Subscription: event.SubscriptionDescriptor{
 				ConsumerScope: "authz.user_projection",
-				EventType:     "lhdht.user.disabled.v1",
+				EventType:     "lhdht.user.v1.disabled",
 				HandlerMode:   event.HandlerModeTransactional,
 				Capabilities: event.SubscriptionCapabilities{
 					MaxDeliver: 5,
@@ -306,10 +297,7 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 
 	// 5. APPEND_FACT 无需 SNAPSHOT 跳旧语义即可装配。
 	appendDesc := event.EventDescriptor{
-		EventType:     "demo.audit.recorded.v1",
-		MajorVersion:  1,
-		Domain:        "audit",
-		EventName:     "recorded",
+		EventType:     "demo.audit.v1.recorded",
 		Semantics:     event.SemanticsAppendFact,
 		ScopePolicy:   event.ScopePolicyAny,
 		AggregateType: "audit",
@@ -336,12 +324,9 @@ func TestRunnerStartupCapabilityGates(t *testing.T) {
 func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 	reg := event.NewRegistry()
 	if err := reg.Register(event.EventDescriptor{
-		EventType:    "lhdht.user.disabled.v1",
-		MajorVersion: 1,
-		Domain:       "user",
-		EventName:    "disabled",
-		Semantics:    event.SemanticsSnapshot,
-		ScopePolicy:  event.ScopePolicyTenantOnly,
+		EventType:   "lhdht.user.v1.disabled",
+		Semantics:   event.SemanticsSnapshot,
+		ScopePolicy: event.ScopePolicyTenantOnly,
 	}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -375,7 +360,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 			{
 				Subscription: event.SubscriptionDescriptor{
 					ConsumerScope: "authz.user_projection",
-					EventType:     "lhdht.user.disabled.v1",
+					EventType:     "lhdht.user.v1.disabled",
 					HandlerMode:   event.HandlerModeTransactional,
 					Capabilities: event.SubscriptionCapabilities{
 						MaxDeliver: -1,
@@ -404,7 +389,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 		t.Fatalf("NewRunner failed: %v", err)
 	}
 
-	prepared, err := builder.Build("lhdht.user.disabled.v1", []byte(`{"uid":"u1"}`), event.BuildInput{
+	prepared, err := builder.Build("lhdht.user.v1.disabled", []byte(`{"uid":"u1"}`), event.BuildInput{
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",
@@ -430,7 +415,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 		t.Fatalf("expected acked and processed=1, got acked=%v naked=%v processed=%d", okDelivery.acked, okDelivery.naked, processed)
 	}
 
-	// 2. 不受信任的来源/环境拒绝并 NakWithDelay，绝不 ACK。
+	// 2. 环境不符时拒绝并 NakWithDelay，绝不 ACK。
 	untrustedBuilder, err := event.NewBuilder(event.ProducerIdentity{
 		Env:          "prod",
 		ServiceAppId: "firefly_it",
@@ -438,7 +423,7 @@ func TestRunnerProcessDeliveryValidationAckNakAndPanic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("untrusted builder: %v", err)
 	}
-	wrongEnvPrepared, err := untrustedBuilder.Build("lhdht.user.disabled.v1", []byte(`{}`), event.BuildInput{
+	wrongEnvPrepared, err := untrustedBuilder.Build("lhdht.user.v1.disabled", []byte(`{}`), event.BuildInput{
 		Scope: event.TenantScope("t1"),
 		Aggregate: event.AggregateRef{
 			Type:    "user",

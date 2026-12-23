@@ -89,7 +89,7 @@ func TestWaitReceiptReadsOnlyTarget(t *testing.T) {
 			want := receipt.ReceivedRecord{
 				ReceiptId:        "019adead-2026-7f00-8000-000000000002",
 				EventId:          waitEventId,
-				EventType:        "example.user.updated.v1",
+				EventType:        "example.user.v1.updated",
 				SubscriptionId:   waitScope,
 				ResultRevision:   3,
 				Outcome:          outcome,
@@ -140,7 +140,7 @@ func TestWaitReceiptSharedStorage(t *testing.T) {
 				return &receiptRows{}, nil
 			}
 			return &receiptRows{values: []driver.Value{
-				"019adead-2026-7f00-8000-000000000002", waitEventId, "example.user.updated.v1", waitScope, int64(2),
+				"019adead-2026-7f00-8000-000000000002", waitEventId, "example.user.v1.updated", waitScope, int64(2),
 				"SUCCEEDED", "APPLIED", "", "", "projection", "other-instance", "test", start, start, start,
 			}}, nil
 		})
@@ -171,7 +171,7 @@ func TestWaitReceiptAfterTimeoutUsesOnlyLocalDatabase(t *testing.T) {
 			}
 			now := time.Now()
 			return &receiptRows{values: []driver.Value{
-				"019adead-2026-7f00-8000-000000000002", waitEventId, "example.user.updated.v1", waitScope, int64(1),
+				"019adead-2026-7f00-8000-000000000002", waitEventId, "example.user.v1.updated", waitScope, int64(1),
 				"SUCCEEDED", "APPLIED", "", "", "projection", "worker-b", "test", now, now, now,
 			}}, nil
 		})

@@ -20,7 +20,7 @@ type Envelope struct {
 	EventId string `json:"event_id"`
 	// EventType 为已注册的逻辑事件类型名。
 	EventType string `json:"event_type"`
-	// PayloadVersion 为领域载荷结构版本号（如 v1）。
+	// PayloadVersion 由构建器从 EventType 提取。入站信封可省略，填写时须与契约主版本一致。
 	PayloadVersion string `json:"payload_version,omitempty"`
 	// SpecVersion 为事件信封协议版本号（当前固定为 1.0）。
 	SpecVersion string `json:"spec_version"`
@@ -65,7 +65,7 @@ type Envelope struct {
 type ProducerIdentity struct {
 	// Env 为运行环境槽位标识（如 dev、prod）。
 	Env string
-	// ServiceAppId 为发布方的稳定服务名标识。
+	// ServiceAppId 为发布服务的应用 ID，用于溯源和回执寻址。
 	ServiceAppId string
 	// InstanceId 为发布方当前运行实例标识。
 	InstanceId string
@@ -185,7 +185,7 @@ func WithClock(now func() time.Time) BuilderOption {
 type Builder struct {
 	// identity 为发布方部署绑定的稳定服务与地区身份。
 	identity ProducerIdentity
-	// registry 为已冻结的事件类型契约注册表。
+	// registry 提供构建时按事件类型查找契约的注册表。
 	registry *Registry
 	// extPolicy 为扩展字段白名单与敏感头拦截策略。
 	extPolicy *ExtensionPolicy
@@ -260,13 +260,10 @@ func (b *Builder) Build(eventType string, payload []byte, input BuildInput) (*Pr
 		return nil, fmt.Errorf("%w: occurred_at_ms=%d", ErrInvalidOccurredAt, occurredAtMs)
 	}
 
-	subject, err := BuildSubject(SubjectParts{
-		Env:           b.identity.Env,
-		ProviderAppId: b.identity.ServiceAppId,
-		Domain:        desc.Domain,
-		EventName:     desc.EventName,
-		MajorVersion:  desc.MajorVersion,
-		Scope:         input.Scope,
+	subject, version, err := buildSubject(SubjectParts{
+		Env:       b.identity.Env,
+		EventType: desc.EventType,
+		Scope:     input.Scope,
 	})
 	if err != nil {
 		return nil, err
@@ -275,7 +272,7 @@ func (b *Builder) Build(eventType string, payload []byte, input BuildInput) (*Pr
 	env := &Envelope{
 		EventId:          eventId,
 		EventType:        desc.EventType,
-		PayloadVersion:   fmt.Sprintf("v%d", desc.MajorVersion),
+		PayloadVersion:   version,
 		SpecVersion:      SpecVersionV1,
 		SourceAppId:      b.identity.ServiceAppId,
 		SourceInstanceId: b.identity.InstanceId,

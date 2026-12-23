@@ -23,7 +23,7 @@
     "stream": "FF_IT_M1_EVENTS",
     "consumer": "FF_IT_M1_SNAPSHOT",
     "env": "it_m1",
-    "provider_app_id": "firefly_it",
+    "service_app_id": "firefly_it",
     "receipt_stream": "FF_IT_M1_RECEIPTS",
     "receipt_consumer": "FF_IT_M1_RESULTS"
   }
