@@ -18,6 +18,7 @@ type Message struct {
 // Publisher 抽象底层消息系统的持久化发布端口（例如 natsjs.Publisher）。
 // 只有在收到服务端持久化确认（如 JetStream PubAck）后才应返回 nil。
 type Publisher interface {
+	// Publish 投递已冻结的事件，收到消息系统的持久化确认后返回成功。
 	Publish(ctx context.Context, msg Message) error
 }
 

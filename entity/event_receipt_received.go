@@ -25,7 +25,7 @@ type ReceiptReceived struct {
 	ResultSummary string `gorm:"column:result_summary;type:text;not null;default:''"`
 	// ResultRef 为业务单号或任务引用。
 	ResultRef string `gorm:"column:result_ref;type:text;not null;default:''"`
-	// ExecutorService 为消费执行服务名。
+	// ExecutorService 标识执行业务的消费方，应用装配时取其应用 ID。
 	ExecutorService string `gorm:"column:executor_service;type:text;not null;default:''"`
 	// ExecutorInstance 为消费执行实例标识。
 	ExecutorInstance string `gorm:"column:executor_instance;type:text;not null;default:''"`

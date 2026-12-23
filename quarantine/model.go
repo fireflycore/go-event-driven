@@ -21,17 +21,23 @@ const (
 type Status = entity.QuarantineStatus
 
 const (
+	// StatusRetryPending 业务失败次数尚未达到隔离阈值，仍由消息系统重投。
 	StatusRetryPending = entity.QuarantineStatusRetryPending
-	StatusQuarantined  = entity.QuarantineStatusQuarantined
-	StatusRetrying     = entity.QuarantineStatusRetrying
-	StatusResolved     = entity.QuarantineStatusResolved
+	// StatusQuarantined 已持久化隔离，等待人工处置或授权重驱。
+	StatusQuarantined = entity.QuarantineStatusQuarantined
+	// StatusRetrying 重驱命令已受理，等待领取或正在执行。
+	StatusRetrying = entity.QuarantineStatusRetrying
+	// StatusResolved 重试成功或已人工确认解决，保留记录供审计。
+	StatusResolved = entity.QuarantineStatusResolved
 )
 
 // CommandAction 表示受控恢复命令动作类型。
 type CommandAction = entity.CommandAction
 
 const (
-	CommandActionRedrive      = entity.CommandActionRedrive
+	// CommandActionRedrive 请求按原事件标识重新执行隔离消息。
+	CommandActionRedrive = entity.CommandActionRedrive
+	// CommandActionMarkResolved 人工确认问题已解决，跳过业务重放。
 	CommandActionMarkResolved = entity.CommandActionMarkResolved
 )
 
@@ -39,9 +45,12 @@ const (
 type CommandExecutionStatus = entity.CommandExecutionStatus
 
 const (
-	CommandExecutionAccepted  = entity.CommandExecutionAccepted
+	// CommandExecutionAccepted 处置命令已持久化，等待执行结果。
+	CommandExecutionAccepted = entity.CommandExecutionAccepted
+	// CommandExecutionSucceeded 命令已完成，处置结果已写回。
 	CommandExecutionSucceeded = entity.CommandExecutionSucceeded
-	CommandExecutionFailed    = entity.CommandExecutionFailed
+	// CommandExecutionFailed 本次处置失败，保留错误供后续核对。
+	CommandExecutionFailed = entity.CommandExecutionFailed
 )
 
 // Record 映射 sys_event_quarantine 标准基础设施表。

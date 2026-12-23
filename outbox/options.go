@@ -7,6 +7,7 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 )
 
+// appendConfig 保存单次追加事件的构建参数。
 type appendConfig struct {
 	// input 汇总构造事件信封所需的参数。
 	input event.BuildInput

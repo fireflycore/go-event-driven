@@ -42,6 +42,7 @@ var (
 // TxExecutor 抽象复用 gormx/tx 的本地事务开启与活跃句柄获取能力。
 // *gormx/tx.Manager 直接实现本接口。
 type TxExecutor interface {
+	// tx.SavePointManage 提供根事务和保存点，使业务拒绝可以只回滚业务变更。
 	tx.SavePointManage
 }
 
@@ -103,7 +104,7 @@ type ReceiptOptions struct {
 	Enabled bool
 	// Env 为构造隔离回执控制主题所需的运行环境标识。
 	Env string
-	// ExecutorService 为执行消费的稳定服务名。
+	// ExecutorService 标识执行业务的消费方，应用装配时取其应用 ID。
 	ExecutorService string
 	// ExecutorInstance 为执行消费的实例标识。
 	ExecutorInstance string

@@ -9,20 +9,27 @@ import (
 
 // Publisher 抽象向独立回执控制通道发布消息的能力（使用稳定 receipt_id 作为 NATS Msg-ID）。
 type Publisher interface {
+	// Publish 以回执 ID 去重，将序列化结果发送至原发布方的控制主题。
 	Publish(ctx context.Context, subject, msgId string, data []byte) error
 }
 
 // Delivery 抽象独立回执控制通道的单条投递消息。
 type Delivery interface {
+	// Subject 返回回执主题，用于核对环境和目标服务。
 	Subject() string
+	// Data 返回尚未解码的回执信封字节。
 	Data() []byte
+	// Ack 在回执归集成功后确认消息。
 	Ack(ctx context.Context) error
+	// NakWithDelay 归集暂时失败时请求延迟重投。
 	NakWithDelay(ctx context.Context, delay time.Duration) error
+	// Term 停止投递无法解码或不属于当前接收方的回执。
 	Term(ctx context.Context) error
 }
 
 // DeliverySource 抽象回执控制通道的拉取源。
 type DeliverySource interface {
+	// Fetch 在等待上限内拉取至多 batch 条待确认回执。
 	Fetch(ctx context.Context, batch int, maxWait time.Duration) ([]Delivery, error)
 }
 
@@ -31,6 +38,7 @@ type Observer func(ctx context.Context, env *Envelope)
 
 // 允许已有的自定义队列继续以租约截止时间约束发送。
 type leaseRenewer interface {
+	// RenewLease 使用领取令牌延长当前回执的发送租约。
 	RenewLease(ctx context.Context, id string, token int64, now, until time.Time) (bool, error)
 }
 
@@ -235,7 +243,7 @@ func (w *RelayWorker) Run(ctx context.Context) error {
 type ReceiverConfig struct {
 	// ExpectedEnv 为当前发布方期望匹配的环境槽位。
 	ExpectedEnv string
-	// ExpectedService 为当前发布方期望匹配的稳定服务名。
+	// ExpectedService 用于核对回执目标，应用装配时取发布方的应用 ID。
 	ExpectedService string
 	// FetchBatch 为单次从控制 Consumer 拉取的最大消息数。
 	FetchBatch int

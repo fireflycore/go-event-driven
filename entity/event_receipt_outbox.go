@@ -25,7 +25,7 @@ type ReceiptOutbox struct {
 	ResultSummary string `gorm:"column:result_summary;type:text;not null;default:''"`
 	// ResultRef 为业务单号或任务引用。
 	ResultRef string `gorm:"column:result_ref;type:text;not null;default:''"`
-	// SourceService 为原发布方稳定服务名。
+	// SourceService 为原事件发布方的应用 ID，用于确定回执地址。
 	SourceService string `gorm:"column:source_service;type:text;not null;check:sys_event_receipt_outbox_source_service_check,btrim(source_service) <> ''"`
 	// TargetSubject 为隔离回执控制主题（rcpt.<env>.<source_service>）。
 	TargetSubject string `gorm:"column:target_subject;type:text;not null;check:sys_event_receipt_outbox_target_subject_check,btrim(target_subject) <> ''"`

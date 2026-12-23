@@ -6,7 +6,7 @@ import "time"
 type Quarantine struct {
 	// Id 是隔离记录主键，同一次失败重投沿用此标识。
 	Id string `gorm:"column:id;type:uuid;primaryKey;not null"`
-	// ConsumerScope 是首次接收消息的逻辑订阅或接收组职责。
+	// ConsumerScope 是首次接收消息的逻辑订阅或服务默认隔离作用域。
 	ConsumerScope string `gorm:"column:consumer_scope;type:text;not null;check:sys_event_quarantine_consumer_scope_check,btrim(consumer_scope) <> '';uniqueIndex:uq_sys_event_quarantine_scope_key,priority:1;index:idx_sys_event_quarantine_event_id,priority:1,where:event_id IS NOT NULL"`
 	// TargetConsumerScope 仅由受控重驱命令设置；ConsumerScope 保留原接收职责。
 	TargetConsumerScope string `gorm:"column:target_consumer_scope;type:text;not null;default:''"`

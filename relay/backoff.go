@@ -7,6 +7,7 @@ import (
 
 // Backoff 根据当前已失败次数（从 1 开始）计算下一次重试等待间隔。
 type Backoff interface {
+	// NextDelay 根据累计失败次数计算下一次发送前的等待时间。
 	NextDelay(attempt int32) time.Duration
 }
 

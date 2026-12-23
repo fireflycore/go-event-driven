@@ -15,10 +15,14 @@ const TableName = "sys_outbox"
 type Status = entity.OutboxStatus
 
 const (
+	// StatusPending 等待首次投递，或等待失败后的下一次重试。
 	StatusPending = entity.OutboxStatusPending
+	// StatusSending 已由中继领取，租约到期后可被重新领取。
 	StatusSending = entity.OutboxStatusSending
-	StatusSent    = entity.OutboxStatusSent
-	StatusDead    = entity.OutboxStatusDead
+	// StatusSent 已收到消息系统的发布确认，业务结果需另查回执。
+	StatusSent = entity.OutboxStatusSent
+	// StatusDead 已耗尽投递重试次数，中继停止自动发送。
+	StatusDead = entity.OutboxStatusDead
 )
 
 // Record 映射 sys_outbox 标准基础设施表。

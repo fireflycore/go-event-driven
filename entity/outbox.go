@@ -12,7 +12,7 @@ type Outbox struct {
 	EventType string `gorm:"column:event_type;type:text;not null;check:sys_outbox_event_type_check,btrim(event_type) <> ''"`
 	// PayloadVersion 为领域载荷版本号。
 	PayloadVersion string `gorm:"column:payload_version;type:text;not null;default:'v1';check:sys_outbox_payload_version_check,btrim(payload_version) <> ''"`
-	// SourceService 为发布方稳定服务名。
+	// SourceService 保存原事件的 SourceAppId，供发布记录查询。
 	SourceService string `gorm:"column:source_service;type:text;not null;default:''"`
 	// SourceInstance 为发布方实例标识。
 	SourceInstance string `gorm:"column:source_instance;type:text;not null;default:''"`

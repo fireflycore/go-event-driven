@@ -36,10 +36,14 @@ var (
 type OutboxStatus = entity.ReceiptOutboxStatus
 
 const (
+	// OutboxStatusPending 业务结果已写入待发队列，等待发送或重试。
 	OutboxStatusPending = entity.ReceiptOutboxStatusPending
+	// OutboxStatusSending 中继已领取回执，正在向原发布方投递。
 	OutboxStatusSending = entity.ReceiptOutboxStatusSending
-	OutboxStatusSent    = entity.ReceiptOutboxStatusSent
-	OutboxStatusDead    = entity.ReceiptOutboxStatusDead
+	// OutboxStatusSent 消息系统已确认接收回执，原发布方仍需归集。
+	OutboxStatusSent = entity.ReceiptOutboxStatusSent
+	// OutboxStatusDead 预留给停止投递的回执，当前回执中继会持续重试。
+	OutboxStatusDead = entity.ReceiptOutboxStatusDead
 )
 
 // Envelope 表示跨服务传输的可靠业务执行回执信封。
@@ -63,9 +67,9 @@ type Envelope struct {
 	Summary string `json:"summary,omitempty"`
 	// ResultRef 为关联业务资源或后台任务引用。
 	ResultRef string `json:"result_ref,omitempty"`
-	// SourceService 为原事件发布方稳定服务名（用于路由至 rcpt.<env>.<source_service>）。
+	// SourceService 取原事件的 SourceAppId，作为回执主题的最后一段。
 	SourceService string `json:"source_service"`
-	// ExecutorService 为实际执行消费的服务名。
+	// ExecutorService 标识实际消费方，应用装配时取其应用 ID。
 	ExecutorService string `json:"executor_service,omitempty"`
 	// ExecutorInstance 为实际执行消费的实例标识。
 	ExecutorInstance string `json:"executor_instance,omitempty"`

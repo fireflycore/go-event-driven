@@ -10,13 +10,20 @@ import (
 )
 
 const (
-	defaultBatchSize        = 64
-	defaultPollInterval     = 500 * time.Millisecond
-	defaultLeaseDuration    = 30 * time.Second
-	defaultPublishTimeout   = 10 * time.Second
-	defaultMaxRetries       = int32(10)
+	// defaultBatchSize 限制每轮领取的待发事件数。
+	defaultBatchSize = 64
+	// defaultPollInterval 为未收到提交唤醒时的轮询间隔。
+	defaultPollInterval = 500 * time.Millisecond
+	// defaultLeaseDuration 为中继领取一条待发记录后持有的租约时长。
+	defaultLeaseDuration = 30 * time.Second
+	// defaultPublishTimeout 限制单次发送等待发布确认的时间。
+	defaultPublishTimeout = 10 * time.Second
+	// defaultMaxRetries 为投递转入 DEAD 的累计失败次数。
+	defaultMaxRetries = int32(10)
+	// defaultCleanupBatchSize 限制单次清理已发送记录的数量。
 	defaultCleanupBatchSize = 500
-	defaultGracePeriod      = 10 * time.Second
+	// defaultGracePeriod 为发送后的状态写回预留时间。
+	defaultGracePeriod = 10 * time.Second
 )
 
 // Config 配置 Polling Relay Worker 的批大小、轮询周期、租约、重试预算、安全清理与优雅退出时限。

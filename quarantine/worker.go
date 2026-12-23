@@ -7,11 +7,16 @@ import (
 )
 
 const (
-	defaultWorkerBatchSize     = 16
-	defaultWorkerPollInterval  = 2 * time.Second
+	// defaultWorkerBatchSize 限制每轮领取的重驱记录数。
+	defaultWorkerBatchSize = 16
+	// defaultWorkerPollInterval 为等待下一轮重驱任务的默认间隔。
+	defaultWorkerPollInterval = 2 * time.Second
+	// defaultWorkerLeaseDuration 规定每次领取或续租持有记录的时长。
 	defaultWorkerLeaseDuration = 30 * time.Second
+	// defaultWorkerReplayTimeout 限制单条隔离消息重新执行的时间。
 	defaultWorkerReplayTimeout = 15 * time.Second
-	defaultWorkerGracePeriod   = 10 * time.Second
+	// defaultWorkerGracePeriod 为任务停机或超时后的重驱结果写回预留时间。
+	defaultWorkerGracePeriod = 10 * time.Second
 )
 
 // Replayer 将获准重驱的原始消息交给原订阅或经审计指定的目标订阅。
