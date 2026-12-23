@@ -13,17 +13,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-const (
-	// NATS JetStream API error codes for stream limits / DiscardNew rejection.
-	jsErrCodeMaxMsgsExceeded        jetstream.ErrorCode = 10077
-	jsErrCodeMaxBytesExceeded       jetstream.ErrorCode = 10078
-	jsErrCodeMaxMsgsPerSubjExceeded jetstream.ErrorCode = 10079
-)
-
 // streamClient 抽象 JetStream 发布与受控 INFO 绑定校验所需的最小能力。
 // 严禁在运行期发布器中使用 CreateStream / UpdateStream / StreamNameBySubject 等宽权限 API。
 type streamClient interface {
+	// Stream 获取目标流，供启动时核对保留策略及主题范围。
 	Stream(ctx context.Context, stream string) (jetstream.Stream, error)
+	// Publish 发送消息并等待目标流返回发布确认。
 	Publish(ctx context.Context, subject string, payload []byte, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error)
 }
 
@@ -33,7 +28,7 @@ type PublisherConfig struct {
 	StreamName string
 	// RequireLimitsDiscardNew 若为 true，VerifyBinding 将核验目标 Stream 为 LimitsPolicy + DiscardNew。
 	RequireLimitsDiscardNew bool
-	// AllowedSubjectPrefix 可选：若非空，发布前验证 msg.Subject 必须以该前缀开头（例如 "evt.it_m1.firefly_it."）。
+	// AllowedSubjectPrefix 可选：若非空，发布前验证 msg.Subject 必须以该前缀开头（例如 "evt.prod.lhdht.app."）。
 	AllowedSubjectPrefix string
 }
 
@@ -182,12 +177,11 @@ func classifyPublishError(err error) error {
 
 	var apiErr *jetstream.APIError
 	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode {
-		case jsErrCodeMaxMsgsExceeded, jsErrCodeMaxBytesExceeded, jsErrCodeMaxMsgsPerSubjExceeded:
-			return fmt.Errorf("%w: %v", ErrStreamFull, err)
-		}
+		// JetStream 的 10077 也用于其他存储失败，单条消息过大同样包含 maximum。
+		// 只将流或单主题达到容量上限的拒写归类为 ErrStreamFull。
 		lowerDesc := strings.ToLower(apiErr.Description)
-		if strings.Contains(lowerDesc, "maximum") || strings.Contains(lowerDesc, "discard") {
+		switch lowerDesc {
+		case "maximum messages exceeded", "maximum bytes exceeded", "maximum messages per subject exceeded":
 			return fmt.Errorf("%w: %v", ErrStreamFull, err)
 		}
 		if strings.Contains(lowerDesc, "authorization") || strings.Contains(lowerDesc, "permission") {
@@ -198,9 +192,6 @@ func classifyPublishError(err error) error {
 	lower := strings.ToLower(err.Error())
 	if strings.Contains(lower, "authorization violation") || strings.Contains(lower, "permissions violation") {
 		return fmt.Errorf("%w: %v", ErrPermissionDenied, err)
-	}
-	if strings.Contains(lower, "maximum messages") || strings.Contains(lower, "maximum bytes") || strings.Contains(lower, "discard policy") {
-		return fmt.Errorf("%w: %v", ErrStreamFull, err)
 	}
 	return err
 }

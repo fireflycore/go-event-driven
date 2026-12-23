@@ -136,8 +136,8 @@ func TestPublisherVerifyBindingAndErrorClassification(t *testing.T) {
 
 	// 6. DiscardNew 配额拒绝准确归类为 ErrStreamFull。
 	client.pubErr = &jetstream.APIError{
-		Code:        400,
-		ErrorCode:   jsErrCodeMaxBytesExceeded,
+		Code:        503,
+		ErrorCode:   10077,
 		Description: "maximum bytes exceeded",
 	}
 	if err := pub.Publish(context.Background(), msg); !errors.Is(err, ErrStreamFull) {
@@ -148,5 +148,27 @@ func TestPublisherVerifyBindingAndErrorClassification(t *testing.T) {
 	client.pubErr = nats.ErrAuthorization
 	if err := pub.Publish(context.Background(), msg); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("expected ErrPermissionDenied, got %v", err)
+	}
+}
+
+func TestStreamCapacityErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code        int
+		errCode     jetstream.ErrorCode
+		description string
+		full        bool
+	}{
+		{503, 10077, "maximum messages exceeded", true},
+		{503, 10077, "maximum bytes exceeded", true},
+		{503, 10077, "maximum messages per subject exceeded", true},
+		{503, 10077, "storage failure", false},
+		{400, 10054, "message size exceeds maximum allowed", false},
+		{400, 10078, "invalid stream configuration", false},
+		{400, 10079, "invalid discard policy", false},
+	} {
+		err := &jetstream.APIError{Code: tc.code, ErrorCode: tc.errCode, Description: tc.description}
+		if got := errors.Is(classifyPublishError(err), ErrStreamFull); got != tc.full {
+			t.Errorf("%q classified as full=%t, want %t", tc.description, got, tc.full)
+		}
 	}
 }
