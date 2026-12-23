@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -328,7 +329,7 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 		worker, err := relay.NewWorker(
 			queue,
 			relay.PublisherFunc(func(context.Context, relay.Message) error {
-				return natsjs.ErrStreamFull
+				return fmt.Errorf("%s: %w", strings.Repeat("满", 700), natsjs.ErrStreamFull)
 			}),
 			relay.Config{
 				BatchSize:        10,
@@ -357,6 +358,11 @@ func TestRemotePostgreSQLOutboxRelayFencingAndCleanup(t *testing.T) {
 		advance(6 * time.Second)
 		if n, err := worker.ProcessOnce(ctx); err != nil || n != 1 {
 			t.Fatalf("attempt #2 expected 1 claimed, got n=%d err=%v", n, err)
+		}
+		// 2048 字节上限只能容纳 682 个完整汉字。
+		dead, err := queue.GetByEventId(ctx, deadId)
+		if err != nil || dead.LastError != strings.Repeat("满", 682) {
+			t.Fatalf("dead record error text: bytes=%d err=%v", len(dead.LastError), err)
 		}
 		// 已转 DEAD 后再次抢占必须为 0。
 		advance(6 * time.Second)

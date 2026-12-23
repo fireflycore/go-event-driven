@@ -7,8 +7,6 @@ import (
 	"github.com/fireflycore/go-event-driven/event"
 )
 
-const maxQuarantineErrorLen = 2048
-
 func marshalSafeHeaders(headers map[string]string) (string, error) {
 	if len(headers) == 0 {
 		return "{}", nil
@@ -21,11 +19,4 @@ func marshalSafeHeaders(headers map[string]string) (string, error) {
 		return "", fmt.Errorf("%w: marshal safe_headers: %v", ErrInvalidInput, err)
 	}
 	return string(raw), nil
-}
-
-func truncateErr(s string) string {
-	if len(s) <= maxQuarantineErrorLen {
-		return s
-	}
-	return s[:maxQuarantineErrorLen]
 }

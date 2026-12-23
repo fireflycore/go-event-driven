@@ -8,11 +8,10 @@ import (
 	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/internal/dbtext"
 	"github.com/fireflycore/gormx/tx"
 	"gorm.io/gorm"
 )
-
-const maxStoredLastErrorLen = 2048
 
 // ErrInvalidQueueArgument 表示批次大小、租约或领取令牌无效。
 var ErrInvalidQueueArgument = errors.New("outbox: invalid relay queue argument")
@@ -168,9 +167,7 @@ func (q *Queue) MarkRetryOrDead(
 		nextRetryAt = q.now()
 	}
 	nextRetryAt = nextRetryAt.UTC()
-	if len(lastErr) > maxStoredLastErrorLen {
-		lastErr = lastErr[:maxStoredLastErrorLen]
-	}
+	lastErr = dbtext.ErrorSummary(lastErr)
 
 	var nextStatus Status
 	err := q.db.WithContext(ctx).Raw(`

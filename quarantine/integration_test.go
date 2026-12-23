@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -149,7 +150,7 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 						return event.NewRejection("DECLINED", "declined", "")
 					}
 					if failMode.Load() == 1 {
-						return errors.New("simulated business downstream bug")
+						return errors.New(strings.Repeat("错", 700))
 					}
 					applyExecCount.Add(1)
 					txDB, err := tx.TxDB(txCtx)
@@ -257,6 +258,15 @@ func TestRemotePostgreSQLQuarantineBudgetRedriveAndCrashTakeover(t *testing.T) {
 		_ = runner.ProcessDelivery(ctx, d1)
 		if !d1.naked || d1.termed || d1.acked {
 			t.Fatalf("1st failure must NAK: %+v", d1)
+		}
+
+		// 2048 字节会切开最后一个汉字，错误记录仍须能写入 PostgreSQL。
+		pending, err := qStore.List(ctx, quarantine.ListFilter{
+			ConsumerScope: "authz.user_projection",
+			Status:        quarantine.StatusRetryPending,
+		})
+		if err != nil || len(pending) != 1 || pending[0].LastError != strings.Repeat("错", 682) {
+			t.Fatalf("retry error text not persisted at UTF-8 boundary: rows=%d err=%v", len(pending), err)
 		}
 
 		// 核对 RETRY_PENDING 已持久化且不计入 open quarantine。

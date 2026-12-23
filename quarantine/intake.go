@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/fireflycore/go-event-driven/event"
+	"github.com/fireflycore/go-event-driven/internal/dbtext"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 // FailureInput 描述一次可记录的消费失败或毒消息隔离输入。
 type FailureInput struct {
-	// ConsumerScope 是执行订阅的稳定标识，路由未匹配时使用接收组的默认职责。
+	// ConsumerScope 是执行订阅的稳定标识，无法确定业务路由时使用服务的默认隔离作用域。
 	ConsumerScope string
 	// EventId 是成功解码的原事件标识，缺失时按 OriginRef 去重。
 	EventId string
@@ -171,7 +172,7 @@ func (s *Store) RecordBusinessFailure(ctx context.Context, in FailureInput, maxF
 		ReasonCode:    in.ReasonCode,
 		Status:        StatusQuarantined,
 		FailureCount:  1,
-		LastError:     truncateErr(in.LastError),
+		LastError:     dbtext.ErrorSummary(in.LastError),
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}

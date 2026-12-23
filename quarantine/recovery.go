@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/fireflycore/go-event-driven/internal/dbtext"
 	"gorm.io/gorm"
 )
 
@@ -29,7 +30,7 @@ func (s *Store) MarkRedriveSucceeded(ctx context.Context, id string, claimToken 
 
 // MarkRedriveFailed 退回隔离状态，等待新的重驱命令。
 func (s *Store) MarkRedriveFailed(ctx context.Context, id string, claimToken int64, commandId *string, lastErr string) (bool, error) {
-	return s.finishRedrive(ctx, id, claimToken, commandId, CommandExecutionFailed, time.Time{}, truncateErr(lastErr))
+	return s.finishRedrive(ctx, id, claimToken, commandId, CommandExecutionFailed, time.Time{}, dbtext.ErrorSummary(lastErr))
 }
 
 // 先核对当前令牌。接管后旧 Worker 既不能改隔离记录，也不能改命令审计。
