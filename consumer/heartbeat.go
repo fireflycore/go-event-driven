@@ -33,6 +33,7 @@ func (r *Runner) deliveryTiming(ctx context.Context) (time.Duration, time.Durati
 	return interval, maxWait, nil
 }
 
+// heartbeatDelivery 在等待和处理消息期间续延确认期限，确认前停止心跳。
 type heartbeatDelivery struct {
 	// Delivery 是当前跟踪的原始投递。
 	Delivery

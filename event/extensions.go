@@ -6,7 +6,9 @@ import (
 )
 
 const (
+	// defaultMaxExtensionCount 限制单个信封可携带的扩展键数量。
 	defaultMaxExtensionCount = 16
+	// defaultMaxExtensionValue 限制单个扩展值的字节数。
 	defaultMaxExtensionValue = 256
 )
 

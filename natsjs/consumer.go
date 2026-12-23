@@ -20,7 +20,9 @@ var (
 	ErrConsumerPolicyMismatch = errors.New("natsjs: consumer ack or max_deliver policy mismatch")
 )
 
+// consumerStreamClient 限定消费绑定只需读取流和已有消费者。
 type consumerStreamClient interface {
+	// Stream 按名称取得流句柄及其当前配置。
 	Stream(ctx context.Context, stream string) (jetstream.Stream, error)
 }
 
@@ -39,6 +41,7 @@ type PullConsumer struct {
 	unackedTimes map[uint64]time.Time
 }
 
+// consumerBinding 保存同一次核验得到的消费者、流身份和投递约束。
 type consumerBinding struct {
 	// consumer 是预检通过的持久拉取消费者。
 	consumer jetstream.Consumer

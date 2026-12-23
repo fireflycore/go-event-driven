@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
+// natsDelivery 将 JetStream 消息适配为消费端的待确认投递。
 type natsDelivery struct {
 	// msg 提供原始主题、消息字节及投递确认操作。
 	msg jetstream.Msg

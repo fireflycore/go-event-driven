@@ -6,11 +6,17 @@ import (
 )
 
 const (
-	defaultBatchSize         = 16
-	defaultFetchMaxWait      = 2 * time.Second
-	defaultRetryDelay        = 1 * time.Second
-	defaultProcessTimeout    = 25 * time.Second
-	defaultGracePeriod       = 10 * time.Second
+	// defaultBatchSize 限制一次从消息系统拉取的事件数。
+	defaultBatchSize = 16
+	// defaultFetchMaxWait 为单批拉取的等待上限，还受实际 AckWait 限制。
+	defaultFetchMaxWait = 2 * time.Second
+	// defaultRetryDelay 为拉取失败或暂态故障设置重试间隔。
+	defaultRetryDelay = 1 * time.Second
+	// defaultProcessTimeout 限制单条事件的事务处理时间。
+	defaultProcessTimeout = 25 * time.Second
+	// defaultGracePeriod 为处理结束后的确认或隔离预留时间。
+	defaultGracePeriod = 10 * time.Second
+	// defaultHeartbeatInterval 为处理中的消息设置进度通知间隔上限。
 	defaultHeartbeatInterval = 5 * time.Second
 )
 

@@ -13,7 +13,9 @@ import (
 )
 
 const (
-	defaultRuntimeGracePeriod     = 15 * time.Second
+	// defaultRuntimeGracePeriod 限制停止任务和释放资源的总耗时。
+	defaultRuntimeGracePeriod = 15 * time.Second
+	// defaultRuntimePrecheckTimeout 为每个启动检查单独分配超时时间。
 	defaultRuntimePrecheckTimeout = 10 * time.Second
 )
 
@@ -21,17 +23,24 @@ const (
 type RuntimeState string
 
 const (
-	StateIdle     RuntimeState = "IDLE"
+	// StateIdle 运行时已装配，尚未启动。
+	StateIdle RuntimeState = "IDLE"
+	// StateStarting 正在执行启动预检，后台任务尚未开始。
 	StateStarting RuntimeState = "STARTING"
-	StateRunning  RuntimeState = "RUNNING"
+	// StateRunning 预检已通过，运行时已启动后台任务。
+	StateRunning RuntimeState = "RUNNING"
+	// StateStopping 已请求停止，正在等待任务退出及资源释放。
 	StateStopping RuntimeState = "STOPPING"
-	StateStopped  RuntimeState = "STOPPED"
-	StateFailed   RuntimeState = "FAILED"
+	// StateStopped 已正常退出，当前运行时不可再次启动。
+	StateStopped RuntimeState = "STOPPED"
+	// StateFailed 启动、运行或清理过程中出现错误。
+	StateFailed RuntimeState = "FAILED"
 )
 
 // Runnable 抽象可受 Runtime 托管的后台事件 Worker。
 // *relay.Worker、*consumer.Runner、*quarantine.Worker 与 *adapter.Metrics 均直接实现本接口。
 type Runnable interface {
+	// Run 运行到上下文取消或任务失败，返回值由运行时汇总。
 	Run(ctx context.Context) error
 }
 
@@ -41,7 +50,7 @@ var (
 	_ Runnable = (*quarantine.Worker)(nil)
 )
 
-// PrecheckFunc 表示启动后台 Worker 前必须通过的只读门控检查（如迁移核验、Broker 绑定核验）。
+// PrecheckFunc 表示启动后台 Worker 前必须通过的检查（如按需迁移订阅并核验绑定）。
 type PrecheckFunc func(ctx context.Context) error
 
 // CleanupFunc 表示所有后台 Worker 退出完成后的资源收尾函数（如注销指标）。
@@ -86,6 +95,7 @@ func (c RuntimeConfig) Validate() error {
 	return nil
 }
 
+// namedPrecheck 将启动检查与失败时使用的诊断名称关联。
 type namedPrecheck struct {
 	// name 是注册时用于去重和报告错误的名称。
 	name string
@@ -93,6 +103,7 @@ type namedPrecheck struct {
 	fn PrecheckFunc
 }
 
+// namedWorker 按名称登记任务，供运行时跟踪各自的状态。
 type namedWorker struct {
 	// name 是注册时用于去重和报告错误的名称。
 	name string
@@ -100,6 +111,7 @@ type namedWorker struct {
 	worker Runnable
 }
 
+// namedCleanup 保存退出时按注册逆序执行的清理项。
 type namedCleanup struct {
 	// name 是注册时用于去重和报告错误的名称。
 	name string

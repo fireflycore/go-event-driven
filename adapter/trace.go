@@ -55,6 +55,7 @@ func SpanLinkFromEnvelope(env *event.Envelope) (trace.Link, bool) {
 	}, true
 }
 
+// traceConfig 保存消费链路使用的追踪器。
 type traceConfig struct {
 	// tracer 用于创建独立的消费跨度，未指定时使用全局追踪器。
 	tracer trace.Tracer

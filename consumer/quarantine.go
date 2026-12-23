@@ -17,10 +17,14 @@ import (
 )
 
 const (
+	// defaultMaxBusinessFailures 为触发持久化隔离的累计业务失败次数。
 	defaultMaxBusinessFailures = int32(5)
+	// defaultQuarantineBaseDelay 为首次业务失败后的基础重投延迟。
 	defaultQuarantineBaseDelay = 1 * time.Second
-	defaultQuarantineMaxDelay  = 60 * time.Second
-	defaultQuarantineJitter    = 0.2
+	// defaultQuarantineMaxDelay 限制连续失败后的重投延迟。
+	defaultQuarantineMaxDelay = 60 * time.Second
+	// defaultQuarantineJitter 为退避时间加入随机浮动，降低集中重投的概率。
+	defaultQuarantineJitter = 0.2
 )
 
 // QuarantineConfig 配置消费端持久化失败预算与隔离接管策略。

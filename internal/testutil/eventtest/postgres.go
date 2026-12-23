@@ -18,36 +18,56 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// PostgresConfig contains only explicitly supplied connection settings.
+// PostgresConfig 保存解析后的单库连接参数。
 type PostgresConfig struct {
-	Host       string
-	Port       uint16
-	Database   string
-	User       string
-	Password   string
-	CACert     string
+	// Host 是解析后的主机名或 IP，不含端口。
+	Host string
+	// Port 是数据库监听端口，未指定时使用 5432。
+	Port uint16
+	// Database 是本次连接的目标测试库。
+	Database string
+	// User 是打开测试连接的数据库用户。
+	User string
+	// Password 是连接目标测试库使用的口令。
+	Password string
+	// CACert 是校验服务端证书的 CA 文件路径，留空时不启用 TLS。
+	CACert string
+	// ClientCert 是双向 TLS 使用的客户端证书路径。
 	ClientCert string
-	ClientKey  string
+	// ClientKey 是客户端证书对应的私钥路径。
+	ClientKey string
 }
 
+// postgresSettings 对应测试配置文件中的 postgres 对象。
 type postgresSettings struct {
-	Address           string `json:"address"`
-	Database          string `json:"database"`
+	// Address 是主、次测试库共用的主机地址，可包含端口。
+	Address string `json:"address"`
+	// Database 指定主测试库。
+	Database string `json:"database"`
+	// SecondaryDatabase 供跨库测试模拟另一服务，必须与主库不同。
 	SecondaryDatabase string `json:"secondary_database"`
-	Username          string `json:"username"`
-	Password          string `json:"password"`
-	TLS               *struct {
-		CACert        string `json:"ca_cert"`
-		ClientCert    string `json:"client_cert"`
+	// Username 是测试库的登录用户名。
+	Username string `json:"username"`
+	// Password 是主、次测试库共用的登录口令。
+	Password string `json:"password"`
+	// TLS 可选，提供时校验服务端身份并加载客户端证书。
+	TLS *struct {
+		// CACert 指定校验服务端证书的 CA 文件。
+		CACert string `json:"ca_cert"`
+		// ClientCert 指定测试客户端证书文件。
+		ClientCert string `json:"client_cert"`
+		// ClientCertKey 是客户端证书对应的私钥文件。
 		ClientCertKey string `json:"client_cert_key"`
 	} `json:"tls"`
 }
 
+// LoadPostgres 加载主测试库的连接参数。
 func LoadPostgres(t *testing.T) PostgresConfig {
 	t.Helper()
 	return loadPostgres(t, false)
 }
 
+// LoadPostgresPair 加载两个不同的数据库，供跨库事务边界和回执测试使用。
 func LoadPostgresPair(t *testing.T) (PostgresConfig, PostgresConfig) {
 	t.Helper()
 	primary, secondary := loadPostgres(t, false), loadPostgres(t, true)
@@ -134,6 +154,7 @@ func (c PostgresConfig) connectionConfig(searchPath string) (*pgx.ConnConfig, er
 	return cfg, nil
 }
 
+// OpenPostgres 验证测试连接，按需指定独立 schema，测试结束时关闭连接池。
 func OpenPostgres(t *testing.T, config PostgresConfig, searchPath string) *sql.DB {
 	t.Helper()
 	cfg, err := config.connectionConfig(searchPath)

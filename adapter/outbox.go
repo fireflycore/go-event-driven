@@ -33,7 +33,7 @@ func WithOutboxTracer(tracer trace.Tracer) OutboxAdapterOption {
 type OutboxAdapter struct {
 	// base 为底层基于 gormx/tx 的事务 Outbox 存储端口。
 	base outbox.Outbox
-	// expectedServiceAppId 为启用服务身份核对时的期望部署服务名。
+	// expectedServiceAppId 为启用服务身份核对时的预期服务应用 ID。
 	expectedServiceAppId string
 	// tracer 为记录事件发布 Span 的 OTel Tracer。
 	tracer trace.Tracer

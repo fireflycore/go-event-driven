@@ -103,8 +103,10 @@ func (m *Metrics) RelayHooks() relay.Hooks {
 	}
 }
 
+// consumerLogKey 在本次消费上下文中标识日志字段，避免与业务键冲突。
 type consumerLogKey struct{}
 
+// consumerLogFields 保存已识别的事件和订阅信息，供后续处理阶段记录日志。
 type consumerLogFields struct {
 	// eventId 关联同一事件的发布、消费和回执日志。
 	eventId string

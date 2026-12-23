@@ -56,6 +56,7 @@ func Load(t *testing.T, target any) string {
 	return filepath.Dir(path)
 }
 
+// Path 将非空相对路径拼接到指定目录下，绝对路径保持不变。
 func Path(directory, path string) string {
 	if path == "" || filepath.IsAbs(path) {
 		return path
@@ -63,6 +64,7 @@ func Path(directory, path string) string {
 	return filepath.Join(directory, path)
 }
 
+// File 解析 TLS 文件路径，并检查配置项非空且目标文件存在。
 func File(t *testing.T, directory, field, path string) string {
 	t.Helper()
 	if strings.TrimSpace(path) == "" {
