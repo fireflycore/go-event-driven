@@ -44,7 +44,7 @@ go-event-driven/
 
 配置见 [conf/test.example.json](conf/test.example.json)。证书路径相对测试配置文件所在目录。PostgreSQL 未启用 TLS 时删除 `postgres.tls`。NATS 使用双向 TLS，`nats.username` 和 `nats.password` 来自同一个测试服务账号。`_INBOX.<username>` 由 `natsx.New` 自动设置。
 
-测试账号需要 `core.<env>.>` 请求应答、事件和回执发布以及绑定对象的 INFO、NEXT、ACK 权限。Stream 和 Consumer 预先创建，运行账号无创建权限。
+测试账号需要 `core.<env>.>` 请求应答、事件和回执发布以及绑定对象的 INFO、NEXT、ACK 权限。预建两个流和底层协议夹具。应用测试按[测试 ACL](/firefly/deploy/docker/nats/conf/permissions.json)在启动时开启 `WithAutoMigrate(true)`，自动迁移 `EXECUTOR`、`PROJECTIONS`、`BILLING` 和 `AUDIT`，覆盖回执、多事件处理和两个独立订阅。`TestMigrateIndependentSubscriptions` 验证两个服务能独立确认同一事件。首次运行将 `AUDIT` 从 A 原地扩展为 A、C，核对消费者创建时间和两项 ACK 序号，再验证只有 `AUDIT` 收到 C。重复运行沿用已扩展的过滤，核验只读启动、重复迁移和拒绝缩减过滤。使用专用测试环境，串行执行。
 
 ## 运行集成测试
 
@@ -63,7 +63,7 @@ go test -tags=integration -race -p=1 -count=1 -v ./...
 
 数据库账号需有创建/删除测试 schema、建表和读写权限；测试只清理自己创建的 schema。测试在隔离 schema 中按 `entity.Models()` 执行 GORM AutoMigrate，覆盖实体主键、索引、状态约束、审计外键和重复初始化保留数据。测试不自动部署数据库或消息服务。
 
-回执闭环另需填写 `nats.receipt_stream`、`nats.receipt_consumer`，预建独立控制 Stream，Subject 为 `rcpt.<env>.<provider_app_id>`。事件和回执 Stream 均使用 Limits 保留策略、DiscardNew；两个 durable pull consumer 使用显式 ACK、`MaxDeliver=-1`，测试期间不自动过期。
+回执闭环另需填写 `nats.receipt_stream`、`nats.receipt_consumer`，预建独立控制 Stream，接收过滤为 `rcpt.<env>.<service_app_id>`，Consumer 描述为 `firefly:receipts`。事件和回执 Stream 均使用 Limits 保留策略、DiscardNew；两个 durable pull consumer 使用显式 ACK、`MaxDeliver=-1`，测试期间不自动过期。
 
 [TestSharedConnection](natsx/client_integration_test.go) 通过同一连接查询 JetStream、订阅普通主题、发送两次请求，核验应答地址使用服务前缀且相互独立。
 
