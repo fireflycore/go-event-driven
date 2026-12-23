@@ -1,5 +1,27 @@
 # 更新记录
 
+## v0.1.6
+
+**升级前请先排空旧事件和回执。** 本版的主题、事件类型、资源命名和注册接口与 v0.1.5 不兼容。暂停旧版发布入口，等待事件和回执的待发队列、消费者积压及未确认消息清零，再切换账号、流和业务服务。旧版隔离记录如需重放，请在切换前处理。
+
+### 事件与订阅
+
+- 业务在代码中声明完整的 `product.service.vN.event`，例如 `lhdht.app.v1.authorization_changed`。SDK 生成 `evt.<env>.<product>.<service>.vN.<event>.<scope>`。发布方 `app.id` 用于信封溯源和回执寻址，订阅方无需配置上游应用 ID。
+- `EventDescriptor` 和 `SubjectParts` 统一使用 `EventType`，移除分散的路由字段。按类型查询契约使用 `Registry.LookupByEventType`，移除 `LookupByRoute`。
+- `catalog.Bindings(env, adapter.BindingOptions{Product: product, Service: service})` 生成产品和环境共用的事件流与回执流绑定。`ApplicationConfig.Subscription` 替代 `Subscriptions`。移除 `SubscriptionGroup`，调用 `adapter.Subscribe` 或 `adapter.SubscribeResult` 时省去分组参数。
+- 每个服务共用一个持久事件消费者，按需另设回执消费者。逻辑订阅仍独立去重和归集回执。已运行实例收到路由合法但尚未注册的新事件时延迟重投，不扣减业务失败预算。
+
+### 迁移与核验
+
+- `WithAutoMigrate(false)` 默认只读核验。首次接入或扩展订阅时，对一个实例临时开启 `WithAutoMigrate(true)`。SDK 在启动预检中创建消费者或原地增加过滤主题，保留确认进度，拒绝缩减过滤和更换回执地址。此开关不创建流、不迁移数据库。
+- 新版消费方就绪后再启用发布方。扩展过滤不会补发旧游标之前跳过的事件。详见[启动时自动迁移订阅](README.md#启动时自动迁移订阅)。
+
+### 修复
+
+- 信封中的 `payload_version` 可省略，填写时须与事件契约主版本一致。聚合版本独立校验。
+- 区分 JetStream 流容量不足、单条消息过大和其他存储失败，避免误报 `ErrStreamFull`。
+- Outbox 和隔离记录保存错误摘要时，在 2048 字节内保留完整 UTF-8 字符，避免截断中文导致 PostgreSQL 拒写。
+
 ## v0.1.5
 
 - 升级至 `gormx v1.1.3`。事件发布、Inbox 保存点和回执的事务边界保持不变。

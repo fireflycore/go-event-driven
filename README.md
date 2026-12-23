@@ -16,9 +16,9 @@ Firefly 内部事件总线 Go SDK，专注**事件发布 → 业务执行 → �
 - `reconcile/` 提供可选的完整快照对账和周期修复，复用业务本地事务。
 - `quarantine/`：毒消息与重试耗尽持久化隔离及受控重驱命令审计。
 - `natsx/` 在服务启动时建立一条 NATS 连接，供普通 NATS 和 JetStream 使用方共享。
-- `natsjs/` 使用已注入的 JetStream 客户端核验预建的 Stream 和 Consumer，负责发布、拉取与确认。
+- `natsjs/` 使用已注入的 JetStream 客户端核验现有 Stream 和 Consumer，负责发布、拉取与确认。
 - `entity/`：7 张事件、执行、回执与隔离表的 GORM 实体及统一 `Models()` 注册入口，主键、索引、状态约束和审计外键由实体标签声明。
-- `adapter/` 提供应用注册与装配、`Publish` / `WaitReceipt` / `QueryPublication` / `QueryExecutions`、配置结构和[多实例示例](adapter/component_example_test.go)。
+- `adapter/` 提供应用注册与装配、启动时可选的订阅迁移、`Publish` / `WaitReceipt` / `QueryPublication` / `QueryExecutions`、配置结构和[多实例示例](adapter/component_example_test.go)。
 
 ## 统一注册与配置示例
 
@@ -64,7 +64,7 @@ postgresConfig.WithLoggerIgnoreFiles(files)
 
 ### 注入 NATS 连接
 
-每个服务一个运行账号，每个进程创建一条 `*nats.Conn`。普通 NATS 订阅、请求应答、事件发布、各订阅组和回执都能并发使用这条连接。不同订阅组使用各自的 durable Consumer，多副本复用同一个组的消费进度。
+每个服务一个运行账号，每个进程创建一条 `*nats.Conn`。普通 NATS 消息、事件和回执并发使用这条连接。服务内各实例共享一个事件 Consumer，按需另建一个回执 Consumer。
 
 `messaging/nats` 由服务启动时解密读取。`tls` 填本机证书路径，地址需匹配服务端证书。生产配置使用加密版本。
 
@@ -96,30 +96,53 @@ func NewNATS(cfg *natsx.Config) (*nats.Conn, func(), error) {
 }
 ```
 
-事件绑定属于业务代码，不放入配置中心。业务代码声明发布事件、订阅组、上游服务和回执方向，SDK 按当前环境和服务名生成预建资源绑定。配置中心只需要提供 `messaging/nats`。
+业务服务在 `internal/event` 显式声明契约常量。事件类型采用 `<product>.<service>.v<major>.<event>`。环境、租户由 SDK 装入主题，发布方的 `app.id` 只用于信封溯源和回执寻址。订阅方无需配置上游 ID。配置中心只提供 `messaging/nats`。
+
+构建器从事件名提取 `payload_version`。例如 `demo.order.v1.created` 的载荷版本为 `v1`。入站信封若填写该字段，必须与事件名一致。`aggregate_version` 记录同一业务聚合的变更进度，独立于载荷版本。
 
 ```go
+const (
+    product = "demo"
+    orderCreated = "demo.order.v1.created"
+)
+
+orderCreatedDesc := event.EventDescriptor{
+    EventType: orderCreated,
+    Semantics: event.SemanticsAppendFact,
+    ScopePolicy: event.ScopePolicyTenantOnly,
+}
 catalog, err := adapter.RegisterEvents(
     adapter.DeclarePublish(dispatchedDesc),
-    adapter.SubscriptionGroup{
-        Name: "dispatch", Provider: "order", FetchBatch: 1,
-    }.SubscribeResult("fulfillment.dispatch", orderCreatedDesc, dispatchHandler),
+    adapter.SubscribeResult("fulfillment.dispatch", orderCreatedDesc, dispatchHandler),
 )
 if err != nil {
     return nil, err
 }
-bindings, err := catalog.Bindings(
-    appConfig.Env,
-    serviceConfig.Name,
-    adapter.ReceiptOptions{Publish: true, Receive: true, FetchBatch: 1},
-)
+opts := adapter.BindingOptions{
+    Product: product, Service: serviceConfig.Name, FetchBatch: 1,
+    Receipts: adapter.ReceiptOptions{Publish: true, Receive: true, FetchBatch: 1},
+}
+bindings, err := catalog.Bindings(appConfig.Env, opts)
 if err != nil {
     return nil, err
 }
+bindings.WithAutoMigrate(false)
 return adapter.NewApplication(bindings, appConfig, tx, nc, catalog, serverLogger)
 ```
 
-`Bindings` 只生成本地装配参数，不访问 NATS，也不创建 Stream 或 Consumer。以上示例会生成 `FF_<ENV>_FULFILLMENT_EVENTS`、`FF_<ENV>_ORDER_EVENTS`、`FULFILLMENT_DISPATCH`、`FF_<ENV>_RECEIPTS` 和 `FULFILLMENT_RECEIPTS`。部署工具负责预建这些资源，应用启动时负责核对资源覆盖和消费能力。
+`Bindings` 只生成本地参数。每产品使用独立 NATS Account，每个环境共享 `<PRODUCT>_<ENV>_EVENTS` 和 `<PRODUCT>_<ENV>_RECEIPTS`。回执主题 `rcpt.<env>.<source_service>` 的最后一段取原事件 `SourceAppId`。生产环境下示例的事件过滤主题为 `evt.prod.demo.order.v1.created.*`。服务 `fulfillment` 使用 `FULFILLMENT` 和 `FULFILLMENT_RECEIPTS`。每个事件类型只注册一个处理器，不同类型可以来自不同服务，业务订阅各自去重和回执。
+
+### 启动时自动迁移订阅
+
+在 `catalog.Bindings` 返回的 `ApplicationConfig` 上设置 `WithAutoMigrate(bool)`。与 gormx 同样默认关闭，两个开关独立。配置在 `NewApplication` 装配时确定，`Run` 启动时生效。
+
+- `false` 只核验 Stream、Consumer 和精确过滤。缺少订阅或过滤不匹配时启动失败。
+- `true` 由 SDK 使用同一条连接，在每个消费者的启动预检中先迁移、再核验。所有预检通过后才启动后台任务。迁移失败时修复原因后可重启，已完成的变更会保留。
+- 首次接入或新增订阅时，临时为该服务的一个实例设置 `bindings.WithAutoMigrate(true)` 并正常启动。核验通过后恢复 `false`，其余实例按默认值启动。无需额外的迁移命令或配置中心字段。
+- 部署端只准备账号、权限和两个流。首次迁移创建持久 Pull Consumer，使用 DeliverAll、显式 ACK、30 秒 AckWait、MaxDeliver=-1、MaxAckPending=256。先确认留存范围和处理历史事件的业务影响。
+- 对同一服务串行执行迁移。相同过滤不写入，新增主题原地扩展，保留 ACK 参数和游标。拒绝缩减过滤和自动重建。移除订阅声明不会删除线上 Consumer。
+- 先启动新版消费方并确认就绪，再发布新增事件。已运行旧实例收到合法新类型时延迟重投，不写失败回执。环境错误、路由不符及损坏信封继续隔离。过滤已扩展时旧版本重新启动会被拒绝。扩展不会主动回放原游标之前跳过的历史事件。
+- 只增加发布事件时，在既有产品范围内直接发布业务代码。账号和预授权范围见[部署说明](/firefly/deploy/docker/nats/docs/production-initialization.md)。
 
 `NewApplication` 成功后即可使用查询端口。它不读证书、不建立或关闭 NATS 连接。缺少必要的客户端时，构造返回 `adapter.ErrInvalidConfig`。服务的 Wire 入口返回清理函数，在 `main` 中装配成功后立即 `defer cleanup()`，保证各使用方退出后再释放连接。如果后续 provider 装配失败，Wire 也会调用已注册的清理函数。
 
@@ -135,7 +158,7 @@ return adapter.NewApplication(bindings, appConfig, tx, nc, catalog, serverLogger
 
 只有业务需要同步确认某个订阅的执行结果时才调用 `WaitReceipt`。消费方配置 `receipt.publish_stream`，发布方配置 `receipt.receive_stream` 和 `receipt.receive_consumer`。同一发布服务的实例共享回执归集表，任一实例都能读取其他实例已写入的结果。
 
-低流量下，拉取一批事件和一批回执可能各等待 2 秒。需要在请求内快速确认时，在 `SubscriptionGroup` 和 `ReceiptOptions` 中将 `FetchBatch` 设为 `1`。这样单条消息到达就会处理，代价是积压时拉取次数增加。设为 `0` 时保留默认批量，事件为 16 条，回执为 32 条。该选项不影响 Relay 的发送批量。
+低流量下，拉取一批事件和一批回执可能各等待 2 秒。需要在请求内快速确认时，在 `BindingOptions` 和 `ReceiptOptions` 中将 `FetchBatch` 设为 `1`。这样单条消息到达就会处理，代价是积压时拉取次数增加。设为 `0` 时保留默认批量，事件为 16 条，回执为 32 条。该选项不影响 Relay 的发送批量。
 
 在 `InRootTx` 成功返回后，使用外层请求上下文和 `Publish` 返回的 `eventId`。以下示例假设订阅双方已约定 `APPLIED` 表示业务写入完成。
 
@@ -253,17 +276,18 @@ appEvents, err := adapter.NewApplication(cfg, appConfig, manager, nc, catalog, l
 e := &Events{apply: apply}
 catalog, err := adapter.RegisterEvents(
     adapter.DeclarePublish(dispatched),
-    adapter.SubscriptionGroup{Name: "dispatch", Provider: "order"}.Subscribe(
+    adapter.Subscribe(
         "fulfillment.dispatch", created, e.onCreated,
     ),
 )
 if err != nil {
     return nil, err
 }
-bindings, err := catalog.Bindings(appConfig.Env, serviceConfig.Name, adapter.ReceiptOptions{})
+bindings, err := catalog.Bindings(appConfig.Env, adapter.BindingOptions{Product: "demo", Service: serviceConfig.Name})
 if err != nil {
     return nil, err
 }
+bindings.WithAutoMigrate(false)
 e.app, err = adapter.NewApplication(bindings, appConfig, manager, nc, catalog, log)
 if err != nil {
     return nil, err
@@ -275,7 +299,7 @@ return e, nil
 
 ### 启动与退出
 
-1. 服务在装配时注册事件目录并生成资源绑定。已接入事件的服务缺少 NATS、事务管理器或预建资源时启动失败，依赖事件的写入接口不会在运行时静默降级。
+1. 服务在装配时注册事件目录并生成资源绑定。已接入事件的服务缺少 NATS、事务管理器或所需的 Stream 时启动失败，依赖事件的写入接口不会在运行时静默降级。
 2. 在 `cmd/server` 中用独立可取消的上下文启动阻塞的 `Application.Run`，同时监听其返回值、启动超时和进程退出信号。预检通过且 `Ready()` 为真后再调用 `SidecarAgent.Run`。Agent 会先启动注册流程，再异步执行 `Serve`。
 3. 运行中事件异常退出时取消服务运行上下文，向主流程返回事件错误。启动失败或提前退出也要释放已构造的资源。
 4. 正常退出时，先摘流，在 `internal/server` 的 `Shutdown` 中等 `grpcServer.Stop()` 收尾，再停止事件并等待 `Run` 返回，最后由各资源的所有者释放 NATS、出站连接、数据库和遥测资源。这样在途 RPC 仍有机会收到回执。
@@ -286,9 +310,9 @@ return e, nil
 
 `HandlerResult` 的空 Outcome / SUCCEEDED 表示成功；REJECTED 回滚保存点内业务及钩子后提交拒绝；RETRYABLE_ERROR / UNCERTAIN 回滚业务并保留对应尝试。QUARANTINED 由隔离层生成，业务直接返回该值或未知值会得到 ErrInvalidOutcome。
 
-直接装配隔离存储时，调用 `quarantine.NewStore(manager)` 传入应用的事务管理器。隔离终态、执行结果和待发回执在同一根事务提交，回执落库失败时整笔隔离回滚，不能 Term。重驱复用原事件标识。已绑定的订阅沿用原职责，解码失败或未匹配订阅的消息可经审计指定目标订阅。每个订阅的结果修订独立递增，迟到的旧修订不能覆盖新结果。隔离 API 的 OnQuarantined 回调在事务内执行，不能做网络 I/O。
+直接装配隔离存储时，调用 `quarantine.NewStore(manager)` 传入应用的事务管理器。隔离终态、执行结果和待发回执在同一根事务提交，回执落库失败时整笔隔离回滚，不能 Term。重驱复用原事件标识。已绑定的订阅沿用原职责，解码失败的消息可经审计指定目标订阅。每个订阅的结果修订独立递增，迟到的旧修订不能覆盖新结果。隔离 API 的 OnQuarantined 回调在事务内执行，不能做网络 I/O。
 
-事件中继使用 `natsjs.NewPublisher`；独立回执控制通道使用 `natsjs.NewReceiptPublisher`，校验 `rcpt.<env>.<source_service>`，仍要求稳定消息 ID、指定 Stream 与真实 PubAck。两类 Stream/Consumer 和运行凭证须预先配置。
+事件中继使用 `natsjs.NewPublisher`；独立回执控制通道使用 `natsjs.NewReceiptPublisher`，校验 `rcpt.<env>.<source_service>`，仍要求稳定消息 ID、指定 Stream 与真实 PubAck。启动前准备好两类流和运行凭证。首次接入时按上文开启订阅自动迁移。
 
 消费运行器只执行 `TRANSACTIONAL`。契约和表中的 `EFFECT` 字段为后续扩展保留。即使声明了恢复能力，当前 `consumer.NewRunner` 仍拒绝装配该模式。
 
