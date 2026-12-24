@@ -96,7 +96,7 @@ func NewNATS(cfg *natsx.Config) (*nats.Conn, func(), error) {
 }
 ```
 
-业务服务在 `internal/event` 显式声明契约常量。事件类型采用 `<product>.<service>.v<major>.<event>`。环境、租户由 SDK 装入主题，发布方的 `app.id` 只用于信封溯源和回执寻址。订阅方无需配置上游 ID。配置中心只提供 `messaging/nats`。
+业务服务在 `internal/event/model` 显式声明契约常量。事件类型采用 `<product>.<service>.v<major>.<event>`。环境、租户由 SDK 装入主题，发布方的 `app.id` 只用于信封溯源和回执寻址。订阅方无需配置上游 ID。配置中心只提供 `messaging/nats`。
 
 构建器从事件名提取 `payload_version`。例如 `demo.order.v1.created` 的载荷版本为 `v1`。入站信封若填写该字段，必须与事件名一致。`aggregate_version` 记录同一业务聚合的变更进度，独立于载荷版本。
 
@@ -262,45 +262,42 @@ appEvents, err := adapter.NewApplication(cfg, appConfig, manager, nc, catalog, l
 
 ### 同一服务既发布又订阅
 
-按以下顺序组织 Wire 依赖。消费用例只依赖仓储及业务规则。主动发布用例在 `internal/biz` 定义所需的业务接口，由 `internal/event` 实现。这样 Biz 无需反向导入事件包。
+采用产品流绑定时先对齐本库 v0.1.6 接口。服务在 `internal/event/model`（`em`）定义描述符与订阅，在 `handle`（`eh`）解码并调用消费用例，在 `publish`（`ep`）实现 `biz/repo` 的业务发布和回执读取接口，在 `worker`（`ew`）调度额外的业务核对任务。未使用的子包可只保留 `doc.go`。
+
+Wire 通过 `internal/event/core.go` 注册构造器。按以下依赖顺序装配，消费和核对用例不持有依赖本次构造的 `Application` 的发布器。
 
 ```text
-仓储 → 消费用例 → internal/event.NewEvents → 主动发布用例
+仓储 → 消费与核对用例 → 处理器和事件目录 → Application → 发布适配器 → 主动写入用例
 ```
 
-例如在组合根用 `wire.Bind(new(biz.OrderPublisher), new(*event.Events))` 绑定发布接口。仅换成接口仍然可能出现构造环，关键在于消费用例的构造函数不依赖这个发布接口。
-
-在 `NewEvents` 中先保存消费用例，再用方法值注册处理器，最后构造 `Application`。构造期间不启动 Worker。下例省略服务自己的事件描述符和配置参数定义。
+`internal/event/catalog.go` 集中声明事件。下面的示例中，`h` 是服务定义的处理器，`em` 中的描述符和订阅标识由服务提供。
 
 ```go
-e := &Events{apply: apply}
-catalog, err := adapter.RegisterEvents(
-    adapter.DeclarePublish(dispatched),
-    adapter.Subscribe(
-        "fulfillment.dispatch", created, e.onCreated,
-    ),
-)
-if err != nil {
-    return nil, err
+func NewEventCatalog(h *eh.Orders) (*adapter.Catalog, error) {
+    return adapter.RegisterEvents(
+        adapter.DeclarePublish(em.Dispatched),
+        adapter.SubscribeResult(em.DispatchSubscription, em.Created, h.OnCreated),
+    )
 }
+```
+
+`internal/event/application.go` 注入目录并生成绑定。此处省略构造函数签名，构造期间不启动任务。
+
+```go
 bindings, err := catalog.Bindings(appConfig.Env, adapter.BindingOptions{Product: "demo", Service: serviceConfig.Name})
 if err != nil {
     return nil, err
 }
 bindings.WithAutoMigrate(false)
-e.app, err = adapter.NewApplication(bindings, appConfig, manager, nc, catalog, log)
-if err != nil {
-    return nil, err
-}
-return e, nil
+return adapter.NewApplication(bindings, appConfig, manager, nc, catalog, log)
 ```
 
-消费后还要发布下游事件时，消费用例决定是否产生新事实并返回结果。`e.onCreated` 在同一个 `txCtx` 中完成业务调用和 `e.app.Publish`，写入失败直接返回错误。这样消费用例无需依赖正在构造的 `Application`。不要在消费事务内等待下游回执。
+主动写入时，业务用例传入事务上下文，由发布适配器调用 `Application.Publish`。提交后才调用 `WaitReceipt`。数据库关联查询与远程核对由 `data` 实现。消费后还要发布新事件时，由消费用例决定新事实，处理器在同一 `txCtx` 内调用发布适配器，失败直接返回错误。可在组合根通过闭包捕获构造完成后才可用的发布适配器，避免让目录构造函数反向依赖运行时。消费事务内不等待下游回执。
 
 ### 启动与退出
 
 1. 服务在装配时注册事件目录并生成资源绑定。已接入事件的服务缺少 NATS、事务管理器或所需的 Stream 时启动失败，依赖事件的写入接口不会在运行时静默降级。
-2. 在 `cmd/server` 中用独立可取消的上下文启动阻塞的 `Application.Run`，同时监听其返回值、启动超时和进程退出信号。预检通过且 `Ready()` 为真后再调用 `SidecarAgent.Run`。Agent 会先启动注册流程，再异步执行 `Serve`。
+2. 在 `internal/server` 中用独立可取消的上下文启动阻塞的 `Application.Run`，同时监听其返回值、启动超时和进程退出信号。预检通过且 `Ready()` 为真后再调用 `SidecarAgent.Run`。Agent 会先启动注册流程，再异步执行 `Serve`。
 3. 运行中事件异常退出时取消服务运行上下文，向主流程返回事件错误。启动失败或提前退出也要释放已构造的资源。
 4. 正常退出时，先摘流，在 `internal/server` 的 `Shutdown` 中等 `grpcServer.Stop()` 收尾，再停止事件并等待 `Run` 返回，最后由各资源的所有者释放 NATS、出站连接、数据库和遥测资源。这样在途 RPC 仍有机会收到回执。
 
